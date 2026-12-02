@@ -43,6 +43,7 @@ import 'pronunciation/pitch_accent_line.dart';
 import 'pronunciation/pitch_accent_resolution.dart';
 import 'store.dart';
 import 'study_course.dart';
+import 'study_keyboard.dart';
 import 'study_speech.dart';
 import 'word_relations.dart';
 
@@ -418,10 +419,9 @@ class _VocaFlowAppState extends State<VocaFlowApp> {
         if (mounted) setState(() {});
       },
     );
-    final startupSyncUid =
-        coordinator.enabled && coordinator.initialized
-            ? coordinator.user?.uid
-            : null;
+    final startupSyncUid = coordinator.enabled && coordinator.initialized
+        ? coordinator.user?.uid
+        : null;
     coordinator.start(initialMergeHandledByCallerForUid: startupSyncUid);
     autoBackup = coordinator;
     autoBackupNotifier.value = coordinator;
@@ -615,12 +615,11 @@ class _VocaFlowAppState extends State<VocaFlowApp> {
         if (settings.name == '/study' && initialStudy != null) {
           return MaterialPageRoute(
             settings: settings,
-            builder: (_) =>
-                CardStudyPage(
-                  store: loadedStore,
-                  resume: initialStudy!,
-                  preserveOpenStudy: openedBeforeCloudSync,
-                ),
+            builder: (_) => CardStudyPage(
+              store: loadedStore,
+              resume: initialStudy!,
+              preserveOpenStudy: openedBeforeCloudSync,
+            ),
           );
         }
         return MaterialPageRoute(
@@ -2321,8 +2320,12 @@ class _CardStudyPageState extends State<CardStudyPage>
       _decideFromKeyboard(false, horizontalMotion: true);
       return KeyEventResult.handled;
     }
-    if (key == LogicalKeyboardKey.arrowUp) {
-      _decideFromKeyboard(false, horizontalMotion: false);
+    if (studyDetailKeyboardCommandFor(key) == StudyDetailKeyboardCommand.open) {
+      final word = queue.first;
+      final characters = word.term.runes.map(String.fromCharCode);
+      final detailTarget =
+          characters.where(isHanCharacter).firstOrNull ?? word.term;
+      unawaited(showKanjiDetails(detailTarget, word));
       return KeyEventResult.handled;
     }
     if (key == LogicalKeyboardKey.digit2) {
@@ -2333,8 +2336,10 @@ class _CardStudyPageState extends State<CardStudyPage>
       _decideFromKeyboard(true, horizontalMotion: true);
       return KeyEventResult.handled;
     }
-    if (key == LogicalKeyboardKey.arrowDown) {
-      _decideFromKeyboard(true, horizontalMotion: false);
+    if (studyDetailKeyboardCommandFor(key) ==
+        StudyDetailKeyboardCommand.close) {
+      // The detail sheet handles ArrowDown while it owns focus. Consume the
+      // key here as well so a close shortcut can never become a card decision.
       return KeyEventResult.handled;
     }
     if (key == LogicalKeyboardKey.keyZ && undoHistory.isNotEmpty) {
@@ -2779,9 +2784,8 @@ class _CardStudyPageState extends State<CardStudyPage>
     bool progressChanged = false,
     bool allowProgressRegression = false,
   }) async {
-    if (_remoteStudyChanged ||
-        queue.isEmpty ||
-        (exiting && !allowWhileExiting)) return;
+    if (_remoteStudyChanged || queue.isEmpty || (exiting && !allowWhileExiting))
+      return;
     final key = _activeStudyStorageKey;
     final saved = await widget.store.saveActiveStudyFor(key, _studySnapshot(),
         expectedUpdatedAt: _activeStudyUpdatedAt,
@@ -3293,7 +3297,8 @@ class _CardStudyPageState extends State<CardStudyPage>
                 expectedStudyPosition: expectedStudyPosition,
               ));
           if (expectedStudyPosition != null && widget.decisionWriter == null) {
-            final saved = widget.store.getActiveStudyFor(_activeStudyStorageKey);
+            final saved =
+                widget.store.getActiveStudyFor(_activeStudyStorageKey);
             final positionChanged = remaining.isEmpty
                 ? saved != null
                 : saved == null || !_matchesSavedPosition(saved, snapshot);
@@ -4221,46 +4226,48 @@ class _CardStudyPageState extends State<CardStudyPage>
                       onPressed: () => unawaited(requestExitStudy()),
                       child: const Text('새 진도 도착 · 학습 나가기'),
                     )
-                  else ValueListenableBuilder<double>(
-                    valueListenable: _primaryDrag,
-                    builder: (context, drag, _) {
-                      final progress = (drag.abs() / 150).clamp(0.0, 1.0);
-                      final dragState =
-                          drag == 0 ? null : stateForDirection(drag > 0);
-                      final negativeActive = dragState != null &&
-                          dragState == stateForDirection(false);
-                      final positiveActive = dragState != null &&
-                          dragState == stateForDirection(true);
-                      if (horizontalSwipe) {
-                        return Row(
-                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                          children: [
-                            _SwipeHint(
-                              label: '<',
-                              color: negativeColor,
-                              progress: negativeActive ? progress : 0,
-                              leadingIcon: true,
-                            ),
-                            _SwipeHint(
-                              label: '>',
-                              color: positiveColor,
-                              progress: positiveActive ? progress : 0,
-                              leadingIcon: false,
-                            ),
-                          ],
+                  else
+                    ValueListenableBuilder<double>(
+                      valueListenable: _primaryDrag,
+                      builder: (context, drag, _) {
+                        final progress = (drag.abs() / 150).clamp(0.0, 1.0);
+                        final dragState =
+                            drag == 0 ? null : stateForDirection(drag > 0);
+                        final negativeActive = dragState != null &&
+                            dragState == stateForDirection(false);
+                        final positiveActive = dragState != null &&
+                            dragState == stateForDirection(true);
+                        if (horizontalSwipe) {
+                          return Row(
+                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                            children: [
+                              _SwipeHint(
+                                label: '<',
+                                color: negativeColor,
+                                progress: negativeActive ? progress : 0,
+                                leadingIcon: true,
+                              ),
+                              _SwipeHint(
+                                label: '>',
+                                color: positiveColor,
+                                progress: positiveActive ? progress : 0,
+                                leadingIcon: false,
+                              ),
+                            ],
+                          );
+                        }
+                        return _SwipeHint(
+                          icon: Icons.keyboard_arrow_up,
+                          label:
+                              stateForDirection(false) == StudyState.memorized
+                                  ? '외움'
+                                  : '다시',
+                          color: negativeColor,
+                          progress: negativeActive ? progress : 0,
+                          leadingIcon: true,
                         );
-                      }
-                      return _SwipeHint(
-                        icon: Icons.keyboard_arrow_up,
-                        label: stateForDirection(false) == StudyState.memorized
-                            ? '외움'
-                            : '다시',
-                        color: negativeColor,
-                        progress: negativeActive ? progress : 0,
-                        leadingIcon: true,
-                      );
-                    },
-                  ),
+                      },
+                    ),
                   const SizedBox(height: 12),
                   Expanded(
                     child: AnimatedSwitcher(
@@ -5369,181 +5376,196 @@ class _KanjiDetailSheetState extends State<_KanjiDetailSheet> {
         : '질문은 복사했지만 ChatGPT를 열 수 없습니다.');
   }
 
+  KeyEventResult _handleDetailKeyEvent(FocusNode node, KeyEvent event) {
+    if (event is KeyDownEvent &&
+        studyDetailKeyboardCommandFor(event.logicalKey) ==
+            StudyDetailKeyboardCommand.close) {
+      Navigator.of(context).maybePop();
+      return KeyEventResult.handled;
+    }
+    return KeyEventResult.ignored;
+  }
+
   @override
-  Widget build(BuildContext context) => Padding(
-        padding: EdgeInsets.fromLTRB(
-          20,
-          0,
-          20,
-          18 + MediaQuery.viewInsetsOf(context).bottom,
-        ),
-        child: SingleChildScrollView(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              if (isKanjiDetail)
-                Row(
-                  children: [
-                    const SizedBox(width: 40),
-                    Expanded(
-                      child: Text(
-                        widget.character,
-                        key: const ValueKey('kanji-detail-character'),
-                        textAlign: TextAlign.center,
-                        style: TextStyle(
-                          color: ink,
-                          fontSize: 58,
-                          fontFamily: japaneseFontFamily(widget.store),
-                          fontWeight: FontWeight.w700,
-                        ),
-                      ),
-                    ),
-                    SizedBox(
-                      width: 40,
-                      child: IconButton(
-                        key: const ValueKey('copy-kanji-detail'),
-                        tooltip: '한자 복사',
-                        visualDensity: VisualDensity.compact,
-                        onPressed: copyCharacter,
-                        icon: const Icon(
-                          Icons.copy_outlined,
-                          size: 18,
-                          color: Color(0xFF8E8E93),
-                        ),
-                      ),
-                    ),
-                  ],
-                )
-              else
-                Text(
-                  widget.character,
-                  key: const ValueKey('kana-word-detail-term'),
-                  textAlign: TextAlign.center,
-                  style: TextStyle(
-                    color: ink,
-                    fontSize: 58,
-                    fontFamily: japaneseFontFamily(widget.store),
-                    fontWeight: FontWeight.w700,
-                  ),
-                ),
-              const SizedBox(height: 14),
-              if (isKanjiDetail)
-                FutureBuilder<KoreanHanjaEntry?>(
-                  future: korean,
-                  builder: (context, snapshot) => _KanjiInfoCard(
-                    title: '한국식 훈음',
-                    key: const ValueKey('korean-hanja-info'),
-                    child: snapshot.connectionState != ConnectionState.done
-                        ? const _InlineLoading()
-                        : snapshot.hasError
-                            ? const Text('한국 훈음 사전을 불러오지 못했습니다.')
-                            : Text(
-                                snapshot.data?.hunEum ?? '등록된 훈음이 없습니다.',
-                                style: const TextStyle(
-                                  fontSize: 20,
-                                  fontWeight: FontWeight.w700,
-                                ),
-                              ),
-                  ),
-                ),
-              if (isKanjiDetail) const SizedBox(height: 10),
-              if (isKanjiDetail)
-                FutureBuilder<JapaneseKanjiEntry?>(
-                  future: japanese,
-                  builder: (context, snapshot) => _KanjiInfoCard(
-                    title: '일본어 정보',
-                    key: const ValueKey('japanese-kanji-info'),
-                    child: snapshot.connectionState != ConnectionState.done
-                        ? const _InlineLoading()
-                        : snapshot.hasError
-                            ? const Text('일본어 정보를 가져오지 못했습니다. 네트워크를 확인해 주세요.')
-                            : _JapaneseKanjiDetails(entry: snapshot.data),
-                  ),
-                ),
-              if (!isKanjiDetail) ...[
-                _KanjiInfoCard(
-                  title: '발음',
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
+  Widget build(BuildContext context) => Focus(
+        autofocus: kIsWeb,
+        canRequestFocus: kIsWeb,
+        onKeyEvent: kIsWeb ? _handleDetailKeyEvent : null,
+        child: Padding(
+          padding: EdgeInsets.fromLTRB(
+            20,
+            0,
+            20,
+            18 + MediaQuery.viewInsetsOf(context).bottom,
+          ),
+          child: SingleChildScrollView(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                if (isKanjiDetail)
+                  Row(
                     children: [
-                      Text(widget.word.reading,
+                      const SizedBox(width: 40),
+                      Expanded(
+                        child: Text(
+                          widget.character,
+                          key: const ValueKey('kanji-detail-character'),
+                          textAlign: TextAlign.center,
                           style: TextStyle(
-                            fontSize: 20,
+                            color: ink,
+                            fontSize: 58,
                             fontFamily: japaneseFontFamily(widget.store),
                             fontWeight: FontWeight.w700,
-                          )),
-                      _pitchAccent(),
+                          ),
+                        ),
+                      ),
+                      SizedBox(
+                        width: 40,
+                        child: IconButton(
+                          key: const ValueKey('copy-kanji-detail'),
+                          tooltip: '한자 복사',
+                          visualDensity: VisualDensity.compact,
+                          onPressed: copyCharacter,
+                          icon: const Icon(
+                            Icons.copy_outlined,
+                            size: 18,
+                            color: Color(0xFF8E8E93),
+                          ),
+                        ),
+                      ),
                     ],
+                  )
+                else
+                  Text(
+                    widget.character,
+                    key: const ValueKey('kana-word-detail-term'),
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                      color: ink,
+                      fontSize: 58,
+                      fontFamily: japaneseFontFamily(widget.store),
+                      fontWeight: FontWeight.w700,
+                    ),
                   ),
+                const SizedBox(height: 14),
+                if (isKanjiDetail)
+                  FutureBuilder<KoreanHanjaEntry?>(
+                    future: korean,
+                    builder: (context, snapshot) => _KanjiInfoCard(
+                      title: '한국식 훈음',
+                      key: const ValueKey('korean-hanja-info'),
+                      child: snapshot.connectionState != ConnectionState.done
+                          ? const _InlineLoading()
+                          : snapshot.hasError
+                              ? const Text('한국 훈음 사전을 불러오지 못했습니다.')
+                              : Text(
+                                  snapshot.data?.hunEum ?? '등록된 훈음이 없습니다.',
+                                  style: const TextStyle(
+                                    fontSize: 20,
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                ),
+                    ),
+                  ),
+                if (isKanjiDetail) const SizedBox(height: 10),
+                if (isKanjiDetail)
+                  FutureBuilder<JapaneseKanjiEntry?>(
+                    future: japanese,
+                    builder: (context, snapshot) => _KanjiInfoCard(
+                      title: '일본어 정보',
+                      key: const ValueKey('japanese-kanji-info'),
+                      child: snapshot.connectionState != ConnectionState.done
+                          ? const _InlineLoading()
+                          : snapshot.hasError
+                              ? const Text('일본어 정보를 가져오지 못했습니다. 네트워크를 확인해 주세요.')
+                              : _JapaneseKanjiDetails(entry: snapshot.data),
+                    ),
+                  ),
+                if (!isKanjiDetail) ...[
+                  _KanjiInfoCard(
+                    title: '발음',
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(widget.word.reading,
+                            style: TextStyle(
+                              fontSize: 20,
+                              fontFamily: japaneseFontFamily(widget.store),
+                              fontWeight: FontWeight.w700,
+                            )),
+                        _pitchAccent(),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  _KanjiInfoCard(
+                    title: '뜻',
+                    child: Text(widget.word.meaning,
+                        style: const TextStyle(
+                          fontSize: 20,
+                          fontWeight: FontWeight.w700,
+                        )),
+                  ),
+                ],
+                const SizedBox(height: 14),
+                if (!isKanjiDetail)
+                  FilledButton.icon(
+                    key: const ValueKey('listen-kana-word-pronunciation'),
+                    onPressed: _speakWordPronunciation,
+                    icon: const Icon(Icons.volume_up_outlined, size: 18),
+                    label: const Text('발음 듣기'),
+                  ),
+                if (!isKanjiDetail) _pronunciationChoiceButton(),
+                if (!isKanjiDetail) const SizedBox(height: 8),
+                if (!isKanjiDetail)
+                  OutlinedButton.icon(
+                    key: const ValueKey('copy-kanji-detail'),
+                    onPressed: copyCharacter,
+                    icon: const Icon(Icons.copy_outlined, size: 18),
+                    label: const Text('단어 복사'),
+                  ),
+                if (isKanjiDetail) const SizedBox(height: 8),
+                if (isKanjiDetail)
+                  OutlinedButton.icon(
+                    key: const ValueKey('open-tonghanja'),
+                    onPressed: openTongHanja,
+                    icon: const Icon(Icons.travel_explore_outlined, size: 19),
+                    label: const Text('통용한자에서 바로 검색'),
+                  ),
+                if (isKanjiDetail) const SizedBox(height: 8),
+                if (isKanjiDetail)
+                  OutlinedButton.icon(
+                    key: const ValueKey('open-nihongokanji'),
+                    onPressed: openNihongoKanji,
+                    icon: const Icon(Icons.menu_book_outlined, size: 19),
+                    label: const Text('일본어 한자 공부방에서 검색'),
+                  ),
+                if (isKanjiDetail) const SizedBox(height: 8),
+                if (isKanjiDetail)
+                  OutlinedButton.icon(
+                    key: const ValueKey('open-naver-hanja'),
+                    onPressed: openNaver,
+                    icon: const Icon(Icons.search, size: 19),
+                    label: const Text('네이버 한자사전에서 보기'),
+                  ),
+                const SizedBox(height: 12),
+                _ChatGptQuestionSection(
+                  showKanjiQuestion: isKanjiDetail,
+                  onKanjiQuestion: openChatGpt,
+                  onWordQuestion: openChatGptWord,
+                  onMeaningOriginQuestion: openChatGptMeaningOrigin,
+                  onExamplesQuestion: openChatGptExamples,
                 ),
-                const SizedBox(height: 10),
-                _KanjiInfoCard(
-                  title: '뜻',
-                  child: Text(widget.word.meaning,
-                      style: const TextStyle(
-                        fontSize: 20,
-                        fontWeight: FontWeight.w700,
-                      )),
-                ),
+                if (widget.store.chatGptConversationUrl.isEmpty) ...[
+                  const SizedBox(height: 6),
+                  const Text(
+                    '설정 탭에서 전용 ChatGPT 대화 URL을 등록하면 항상 같은 대화방을 엽니다.',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(color: Color(0xFF8E8E93), fontSize: 11),
+                  ),
+                ],
               ],
-              const SizedBox(height: 14),
-              if (!isKanjiDetail)
-                FilledButton.icon(
-                  key: const ValueKey('listen-kana-word-pronunciation'),
-                  onPressed: _speakWordPronunciation,
-                  icon: const Icon(Icons.volume_up_outlined, size: 18),
-                  label: const Text('발음 듣기'),
-                ),
-              if (!isKanjiDetail) _pronunciationChoiceButton(),
-              if (!isKanjiDetail) const SizedBox(height: 8),
-              if (!isKanjiDetail)
-                OutlinedButton.icon(
-                  key: const ValueKey('copy-kanji-detail'),
-                  onPressed: copyCharacter,
-                  icon: const Icon(Icons.copy_outlined, size: 18),
-                  label: const Text('단어 복사'),
-                ),
-              if (isKanjiDetail) const SizedBox(height: 8),
-              if (isKanjiDetail)
-                OutlinedButton.icon(
-                  key: const ValueKey('open-tonghanja'),
-                  onPressed: openTongHanja,
-                  icon: const Icon(Icons.travel_explore_outlined, size: 19),
-                  label: const Text('통용한자에서 바로 검색'),
-                ),
-              if (isKanjiDetail) const SizedBox(height: 8),
-              if (isKanjiDetail)
-                OutlinedButton.icon(
-                  key: const ValueKey('open-nihongokanji'),
-                  onPressed: openNihongoKanji,
-                  icon: const Icon(Icons.menu_book_outlined, size: 19),
-                  label: const Text('일본어 한자 공부방에서 검색'),
-                ),
-              if (isKanjiDetail) const SizedBox(height: 8),
-              if (isKanjiDetail)
-                OutlinedButton.icon(
-                  key: const ValueKey('open-naver-hanja'),
-                  onPressed: openNaver,
-                  icon: const Icon(Icons.search, size: 19),
-                  label: const Text('네이버 한자사전에서 보기'),
-                ),
-              const SizedBox(height: 12),
-              _ChatGptQuestionSection(
-                showKanjiQuestion: isKanjiDetail,
-                onKanjiQuestion: openChatGpt,
-                onWordQuestion: openChatGptWord,
-                onMeaningOriginQuestion: openChatGptMeaningOrigin,
-                onExamplesQuestion: openChatGptExamples,
-              ),
-              if (widget.store.chatGptConversationUrl.isEmpty) ...[
-                const SizedBox(height: 6),
-                const Text(
-                  '설정 탭에서 전용 ChatGPT 대화 URL을 등록하면 항상 같은 대화방을 엽니다.',
-                  textAlign: TextAlign.center,
-                  style: TextStyle(color: Color(0xFF8E8E93), fontSize: 11),
-                ),
-              ],
-            ],
+            ),
           ),
         ),
       );
@@ -10596,7 +10618,8 @@ Future<bool> _saveEditedWord(
                 coordinator.user?.uid != account) {
               return;
             }
-            final saved = results.where((r) => r == CardSaveOutcome.saved).length;
+            final saved =
+                results.where((r) => r == CardSaveOutcome.saved).length;
             messenger.showSnackBar(SnackBar(
               content: Text(saved == results.length
                   ? '카드 ${results.length}장의 뜻을 서버에 저장했어요.'
