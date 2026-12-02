@@ -92,6 +92,18 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    override fun onStart() {
+        super.onStart()
+        runCatching { LearningPrefetchJob.activityStarted(this) }
+            .onFailure { Log.w("LearningPrefetch", "Could not cancel pending work", it) }
+    }
+
+    override fun onStop() {
+        super.onStop()
+        runCatching { LearningPrefetchJob.activityStopped(this) }
+            .onFailure { Log.w("LearningPrefetch", "Could not schedule background work", it) }
+    }
+
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         val metadata = packageManager.getApplicationInfo(packageName,

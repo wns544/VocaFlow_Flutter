@@ -19,6 +19,55 @@ Uint8List _encodeSyncPayload(Map<String, dynamic> payload) =>
 Map<String, dynamic> _decodeSyncPayload(List<int> bytes) =>
     Map<String, dynamic>.from(jsonDecode(utf8.decode(bytes)));
 
+@visibleForTesting
+Future<List<int>> readVerifiedLearningChunks({
+  required bool allowCache,
+  required Future<Iterable<Map<String, dynamic>>> Function(Source) read,
+  required int expectedCount,
+  required int expectedLength,
+  required String revision,
+}) async {
+  Future<List<int>> verify(Source source) async => _verifiedLearningChunkBytes(
+        await read(source),
+        expectedCount: expectedCount,
+        expectedLength: expectedLength,
+        revision: revision,
+      );
+  if (allowCache) {
+    try {
+      return await verify(Source.cache);
+    } on Object {
+      // The Android cache may be absent, incomplete, or already evicted.
+    }
+  }
+  return verify(Source.server);
+}
+
+List<int> _verifiedLearningChunkBytes(
+  Iterable<Map<String, dynamic>> chunks, {
+  required int expectedCount,
+  required int expectedLength,
+  required String revision,
+}) {
+  final sorted = chunks.toList()
+    ..sort((a, b) => (a['index'] as int).compareTo(b['index'] as int));
+  if (sorted.length != expectedCount) {
+    throw StateError('동기화 조각이 누락되었습니다.');
+  }
+  final bytes = <int>[];
+  for (var index = 0; index < sorted.length; index++) {
+    if (sorted[index]['index'] != index) {
+      throw StateError('동기화 조각 순서 오류');
+    }
+    bytes.addAll(base64Decode(sorted[index]['data'] as String));
+  }
+  if (bytes.length != expectedLength ||
+      sha256.convert(bytes).toString() != revision) {
+    throw StateError('동기화 데이터 검증 실패');
+  }
+  return bytes;
+}
+
 Map<String, int> _manifestRevisions(Map<String, dynamic>? data) {
   final revisions = <String, int>{};
   final entries = data?['entries'];
@@ -945,25 +994,23 @@ class CloudBackup {
           final key = '$uid/${doc.id}/$revision';
           var payload = _syncPayloadCache[key];
           if (payload == null) {
-            final chunks = await doc.reference
+            final chunks = doc.reference
                 .collection('versions')
                 .doc(revision)
-                .collection('chunks')
-                .get(const GetOptions(source: Source.server));
-            final sorted = chunks.docs.map((d) => d.data()).toList()
-              ..sort(
-                  (a, b) => (a['index'] as int).compareTo(b['index'] as int));
-            if (sorted.length != head['chunkCount'])
-              throw StateError('동기화 조각이 누락되었습니다.');
-            final bytes = <int>[];
-            for (var i = 0; i < sorted.length; i++) {
-              if (sorted[i]['index'] != i) throw StateError('동기화 조각 순서 오류');
-              bytes.addAll(base64Decode(sorted[i]['data'] as String));
-            }
-            if (bytes.length != head['byteLength'] ||
-                sha256.convert(bytes).toString() != revision) {
-              throw StateError('동기화 데이터 검증 실패');
-            }
+                .collection('chunks');
+            // Android may have warmed these immutable chunks. The revision
+            // above came from the server, and the bytes must match its hash.
+            final bytes = await readVerifiedLearningChunks(
+              allowCache:
+                  !kIsWeb && defaultTargetPlatform == TargetPlatform.android,
+              read: (source) async {
+                final data = await chunks.get(GetOptions(source: source));
+                return data.docs.map((chunk) => chunk.data());
+              },
+              expectedCount: head['chunkCount'] as int,
+              expectedLength: head['byteLength'] as int,
+              revision: revision,
+            );
             payload = await compute<List<int>, Map<String, dynamic>>(
                 _decodeSyncPayload, bytes);
             _syncPayloadCache

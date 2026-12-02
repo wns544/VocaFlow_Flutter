@@ -1,6 +1,9 @@
 // SDK-shaped test doubles exercise the actual CloudBackup transaction body.
 // ignore_for_file: subtype_of_sealed_class
+import 'dart:convert';
+
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:crypto/crypto.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_storage/firebase_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -117,6 +120,56 @@ class _Transaction implements Transaction {
 }
 
 void main() {
+  group('prefetched learning chunks', () {
+    const first = {'index': 0, 'data': 'YWJj'};
+    const second = {'index': 1, 'data': 'ZGVm'};
+    final bytes = utf8.encode('abcdef');
+    final revision = sha256.convert(bytes).toString();
+
+    for (final entry in <String, List<Map<String, dynamic>>?>{
+      'verified': [second, first],
+      'incomplete': [first],
+      'wrong hash': [first, {'index': 1, 'data': 'eHl6'}],
+      'unavailable': null,
+    }.entries) {
+      test('${entry.key} cache is handled safely', () async {
+        final sources = <Source>[];
+        final result = await readVerifiedLearningChunks(
+          allowCache: true,
+          read: (source) async {
+            sources.add(source);
+            if (source == Source.server) return [first, second];
+            return entry.value ?? (throw StateError('no cache'));
+          },
+          expectedCount: 2,
+          expectedLength: 6,
+          revision: revision,
+        );
+        expect(result, bytes);
+        expect(sources, [
+          Source.cache,
+          if (entry.key != 'verified') Source.server,
+        ]);
+      });
+    }
+
+    test('an invalid authoritative download still fails', () async {
+      await expectLater(
+        readVerifiedLearningChunks(
+          allowCache: false,
+          read: (source) async {
+            expect(source, Source.server);
+            return [first];
+          },
+          expectedCount: 2,
+          expectedLength: 6,
+          revision: revision,
+        ),
+        throwsStateError,
+      );
+    });
+  });
+
   test('structure create rename add delete and explicit restore are idempotent',
       () async {
     final db = _Database();

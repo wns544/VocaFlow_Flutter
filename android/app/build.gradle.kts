@@ -76,6 +76,13 @@ kotlin {
     }
 }
 
+dependencies {
+    // Match firebase_core's Android BoM. The job runs without a Flutter engine.
+    implementation(platform("com.google.firebase:firebase-bom:34.15.0"))
+    implementation("com.google.firebase:firebase-auth")
+    implementation("com.google.firebase:firebase-firestore")
+}
+
 flutter {
     source = "../.."
 }
