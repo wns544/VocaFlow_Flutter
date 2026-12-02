@@ -1019,6 +1019,7 @@ class AutoBackupCoordinator with WidgetsBindingObserver {
     bool pullManagedBooks = true,
     bool pullLearningState = true,
     bool prefetchLearningHeads = false,
+    Future<void> Function()? onCachedLearningVerified,
     String reason = '클라우드 확인',
   }) async {
     await _prepareAccount();
@@ -1041,6 +1042,32 @@ class AutoBackupCoordinator with WidgetsBindingObserver {
               .then<LearningSnapshotHeads?>((heads) => heads,
                   onError: (Object _, StackTrace __) => null)
           : null;
+      Future<void> releaseCachedStartup() async {
+        if (learningHeads == null || onCachedLearningVerified == null) return;
+        final startupHeads = await learningHeads;
+        final uid = current?.uid;
+        if (uid != null && user?.uid == uid) {
+          final saved = store.cloudChanges.verifiedLearningHeads(uid);
+          final local = store.cloudChanges.snapshot;
+          if (saved != null &&
+              canSkipLearningMerge(
+                accountId: uid,
+                mergedAccountId: uid,
+                mergedRevisions: saved.revisions,
+                serverRevisions: startupHeads?.revisions,
+                mergedGeneration: saved.generation,
+                localGeneration: local.learningStateGeneration,
+                localDirty: local.learningStateDirty,
+                forceFull: false,
+              )) {
+            await onCachedLearningVerified();
+          }
+        }
+      }
+      final cachedStartup = releaseCachedStartup().catchError(
+        (Object error, StackTrace stackTrace) =>
+            _recordFailure(error, '저장된 학습 기록 열기', stackTrace: stackTrace),
+      );
       // A foreground resume normally needs only learning-state data. Avoid
       // decoding every card on the UI isolate unless this is an initial/manual
       // sync, another device has signalled a book change, or a local book must
@@ -1055,6 +1082,7 @@ class AutoBackupCoordinator with WidgetsBindingObserver {
         }
       }
       if (pullLearningState && enabled && initialized) {
+        await cachedStartup;
         if (user?.uid != current?.uid) return false;
         await _pullLearningState(
           reason: reason,

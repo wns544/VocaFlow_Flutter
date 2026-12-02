@@ -435,7 +435,17 @@ class _VocaFlowAppState extends State<VocaFlowApp> {
     try {
       _recordStartupDiagnostic('startup_sync_started');
       final operation = coordinator.mergeFromCloud(
-          uploadMerged: false, prefetchLearningHeads: true);
+        uploadMerged: false,
+        prefetchLearningHeads: true,
+        onCachedLearningVerified: initialStudy == null
+            ? null
+            : () async {
+                final active = store?.activeStudy;
+                if (active == null) return;
+                _recordStartupDiagnostic('startup_cached_learning_verified');
+                await _finishStartupSync();
+              },
+      );
       final succeeded =
           kIsWeb ? await waitForStartupSync(operation) : await operation;
       _recordStartupDiagnostic(

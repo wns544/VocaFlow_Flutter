@@ -758,7 +758,7 @@ void main() {
     addTearDown(() => TestDefaultBinaryMessengerBinding
         .instance.defaultBinaryMessenger
         .setMockMethodCallHandler(resumeSnapshotChannel, null));
-    final store = await VocaStore.load();
+    final store = (await tester.runAsync(VocaStore.load))!;
     final word =
         Word(id: 9150, term: 'resume', reading: 'reading', meaning: 'meaning');
     await tester.pumpWidget(MaterialApp(
@@ -768,11 +768,15 @@ void main() {
     await tester.tap(find.byKey(const ValueKey('study-card')));
     await tester.pumpAndSettle();
 
-    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
-    await tester.pump();
-    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
-    await tester.pump();
-    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    for (var trip = 0; trip < 4; trip++) {
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+      await tester.pump();
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    }
     await tester.pumpAndSettle();
 
     expect(find.text('resume'), findsOneWidget);
