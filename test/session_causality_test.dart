@@ -399,6 +399,41 @@ void main() {
     expect(restored.resolveCard(book.id, word.id)!.correctCount, 1);
   });
 
+  test('a cached decision records the card without overwriting a moved queue',
+      () async {
+    final store = await VocaStore.load();
+    final book = await store.addBook('review', [
+      for (var id = 1; id <= 3; id++)
+        Word(id: id, term: 'card $id', reading: 'card $id', meaning: '$id'),
+    ]);
+    final remote = ActiveStudy(
+      queueIds: [3],
+      total: 3,
+      memorized: 2,
+      reviewed: const [],
+      revealed: false,
+      bookId: book.id,
+      sessionIndexes: const [],
+      runId: 'shared-run',
+      roundTotal: 3,
+      roundCompleted: 2,
+    );
+    final key = store.activeStudyKey(remote);
+    await store.saveActiveStudyFor(key, remote);
+    final cached = ActiveStudy.fromJson({
+      ...remote.toJson(),
+      'queueIds': [2],
+    });
+    await store.mark(book.words.first, StudyState.memorized,
+        bookId: book.id,
+        decisionId: 'stale-cached-view',
+        activeStudy: cached,
+        expectedStudyPosition: (1, 1));
+    final restored = await VocaStore.load();
+    expect(restored.getActiveStudyFor(key)!.queueIds, [3]);
+    expect(restored.resolveCard(book.id, 1)!.correctCount, 1);
+  });
+
   test('same action ID cannot be restamped through a new view timestamp', () {
     final record = revision('s23', {'s23': 1}, 41, 100);
     final replica = SyncReplica('pc')..merge(envelope(record));

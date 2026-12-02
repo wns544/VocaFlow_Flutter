@@ -787,6 +787,58 @@ void main() {
         isTrue);
   });
 
+  testWidgets('cached study keeps the revealed card when remote progress moves',
+      (tester) async {
+    SharedPreferences.setMockInitialValues({'autoPlayPronunciation': false});
+    final store = (await tester.runAsync(VocaStore.load))!;
+    final book = (await tester.runAsync(() => store.addBook('cached', [
+          Word(id: 101, term: 'cached card', reading: '', meaning: 'cached answer'),
+          Word(id: 102, term: 'remote card', reading: '', meaning: 'remote answer'),
+        ])))!;
+    final active = ActiveStudy(
+      queueIds: [101, 102],
+      total: 2,
+      memorized: 0,
+      reviewed: const [],
+      revealed: true,
+      bookId: book.id,
+      sessionIndexes: const [],
+      roundTotal: 2,
+    );
+    final key = store.activeStudyKey(active);
+    final saved =
+        (await tester.runAsync(() => store.saveActiveStudyFor(key, active)))!;
+    await tester.pumpWidget(MaterialApp(
+      home: CardStudyPage(store: store, resume: saved, preserveOpenStudy: true),
+    ));
+    await tester.pumpAndSettle();
+    final remote = ActiveStudy.fromJson({
+      ...saved.toJson(),
+      'queueIds': [102],
+      'roundCompleted': 1,
+      'memorized': 1,
+    });
+    await tester.runAsync(() async {
+      await tester.tap(find.byKey(const ValueKey('study-card')));
+      await tester.pumpAndSettle();
+      expect(find.text('cached answer'), findsOneWidget);
+      await store.saveActiveStudyFor(key, remote);
+    });
+    store.learningStateRevision.value++;
+    await tester.pumpAndSettle();
+    expect(find.text('cached card'), findsOneWidget);
+    expect(find.text('cached answer'), findsOneWidget);
+    expect(
+      find.descendant(
+        of: find.byKey(const ValueKey('study-card-surface')),
+        matching: find.text('cached card'),
+      ),
+      findsOneWidget,
+    );
+    expect(find.text('새 진도 도착 · 학습 나가기'), findsOneWidget);
+    expect(store.getActiveStudyFor(key)!.queueIds, [102]);
+  });
+
   testWidgets('study card follows the pointer beyond the old drag clamp',
       (WidgetTester tester) async {
     SharedPreferences.setMockInitialValues({});

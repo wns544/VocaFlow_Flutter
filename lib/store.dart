@@ -547,6 +547,10 @@ class VocaStore {
   bool _loadedReplicaFromDurableStore = false;
   bool get hasDurableLearningCache =>
       _loadedBooksFromDurableStore && _loadedReplicaFromDurableStore;
+  bool canResumeCachedStudyFor(String uid) =>
+      _prefs.getString(_lastActiveAccountKey) == uid &&
+      hasDurableLearningCache &&
+      activeStudy != null;
   Future<void> _syncWork = Future<void>.value();
   Future<void> Function()? beforeRemoteApply;
   bool _applyingReplica = false;
@@ -2831,6 +2835,7 @@ class VocaStore {
     List<int> sessionIndexes = const [],
     String? decisionId,
     ActiveStudy? activeStudy,
+    (int round, int completed)? expectedStudyPosition,
   }) =>
       runLocalMutation(() async {
         if (_prefs.containsKey(_localDecisionKey))
@@ -2843,7 +2848,8 @@ class VocaStore {
                   bookId: bookId,
                   sessionIndexes: sessionIndexes,
                   decisionId: decisionId,
-                  activeStudy: activeStudy),
+                  activeStudy: activeStudy,
+                  expectedStudyPosition: expectedStudyPosition),
               data: {
                 'operationId': decisionId,
                 'runSequence': activeStudy?.decisionSequence,
@@ -2859,6 +2865,7 @@ class VocaStore {
       List<int> sessionIndexes = const [],
       String? decisionId,
       ActiveStudy? activeStudy,
+      (int round, int completed)? expectedStudyPosition,
       DateTime? decisionTime}) async {
     final candidates = books
         .where((book) =>
@@ -2901,6 +2908,11 @@ class VocaStore {
         'at': now.toIso8601String(),
         'sessions': sessionIndexes,
         'active': activeStudy?.toJson(),
+        if (expectedStudyPosition != null)
+          'expectedStudyPosition': [
+            expectedStudyPosition.$1,
+            expectedStudyPosition.$2,
+          ],
         'before': before,
         'attempt': {
           'id': attemptId,
@@ -2971,7 +2983,15 @@ class VocaStore {
       final differentRun = current?.runId != null &&
           activeStudy.runId != null &&
           current!.runId != activeStudy.runId;
-      final saved = differentRun
+      final positionChanged = expectedStudyPosition != null &&
+          (current == null ||
+              current.queueIds.firstOrNull != word.id ||
+              (current.roundNumber, current.roundCompleted) !=
+                  expectedStudyPosition ||
+              (current.queueBookIds.isNotEmpty
+                  ? current.queueBookIds.first != bookId
+                  : current.bookId != null && current.bookId != bookId));
+      final saved = differentRun || positionChanged
           ? null
           : await saveActiveStudyFor(key, activeStudy, markCloudChange: false);
       if (saved != null &&
@@ -3068,12 +3088,16 @@ class VocaStore {
       await _prefs.setString(_syncEventsKey, jsonEncode(events));
     }
     try {
+      final position = request['expectedStudyPosition'] as List?;
       await _mark(
           canonical, StudyState.values.byName(request['state'] as String),
           bookId: bookId,
           decisionId: request['id'] as String,
           decisionTime: DateTime.parse(request['at'] as String),
           sessionIndexes: (request['sessions'] as List).cast<int>(),
+          expectedStudyPosition: position == null
+              ? null
+              : (position[0] as int, position[1] as int),
           activeStudy: request['active'] == null
               ? null
               : ActiveStudy.fromJson(

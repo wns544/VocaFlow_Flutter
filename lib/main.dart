@@ -316,6 +316,7 @@ class _VocaFlowAppState extends State<VocaFlowApp> {
   var restorationNotified = false;
   var startupSyncReady = false;
   var cloudSetupStarted = false;
+  var openedBeforeCloudSync = false;
 
   @override
   void initState() {
@@ -432,6 +433,21 @@ class _VocaFlowAppState extends State<VocaFlowApp> {
       await _finishStartupSync();
       return;
     }
+    final account = coordinator.user?.uid;
+    void openCachedStudy() {
+      if (!mounted ||
+          startupSyncReady ||
+          account == null ||
+          coordinator.user?.uid != account ||
+          store?.canResumeCachedStudyFor(account) != true) {
+        return;
+      }
+      openedBeforeCloudSync = true;
+      _recordStartupDiagnostic('startup_opened_cached_study');
+      unawaited(_finishStartupSync());
+    }
+
+    final cachedDeadline = Timer(const Duration(seconds: 2), openCachedStudy);
     try {
       _recordStartupDiagnostic('startup_sync_started');
       final operation = coordinator.mergeFromCloud(
@@ -448,6 +464,7 @@ class _VocaFlowAppState extends State<VocaFlowApp> {
       );
       final succeeded =
           kIsWeb ? await waitForStartupSync(operation) : await operation;
+      if (!succeeded) openCachedStudy();
       _recordStartupDiagnostic(
         succeeded ? 'startup_sync_succeeded' : 'startup_sync_incomplete',
         data: {
@@ -455,10 +472,12 @@ class _VocaFlowAppState extends State<VocaFlowApp> {
         },
       );
     } catch (error) {
+      openCachedStudy();
       _recordStartupDiagnostic('startup_sync_failed', data: {
         'error': error.toString(),
       });
     } finally {
+      cachedDeadline.cancel();
       await _finishStartupSync();
     }
   }
@@ -597,7 +616,11 @@ class _VocaFlowAppState extends State<VocaFlowApp> {
           return MaterialPageRoute(
             settings: settings,
             builder: (_) =>
-                CardStudyPage(store: loadedStore, resume: initialStudy!),
+                CardStudyPage(
+                  store: loadedStore,
+                  resume: initialStudy!,
+                  preserveOpenStudy: openedBeforeCloudSync,
+                ),
           );
         }
         return MaterialPageRoute(
@@ -2055,6 +2078,7 @@ class CardStudyPage extends StatefulWidget {
       this.sourceMode,
       this.resume,
       this.useSavedResume = true,
+      this.preserveOpenStudy = false,
       this.kanjiLookupService,
       this.decisionWriter});
   final VocaStore store;
@@ -2067,6 +2091,7 @@ class CardStudyPage extends StatefulWidget {
   final String? sourceMode;
   final ActiveStudy? resume;
   final bool useSavedResume;
+  final bool preserveOpenStudy;
   final KanjiLookupService? kanjiLookupService;
   final Future<void> Function(Word word, StudyState state)? decisionWriter;
 
@@ -2323,7 +2348,10 @@ class _CardStudyPageState extends State<CardStudyPage>
   /// this called [decide] immediately, so the card changed with no directional
   /// movement or green/orange feedback even though touch swipes had both.
   void _decideFromKeyboard(bool positive, {required bool horizontalMotion}) {
-    if (_keyboardDecisionAnimating || queue.isEmpty || exiting) return;
+    if (_keyboardDecisionAnimating ||
+        queue.isEmpty ||
+        exiting ||
+        _remoteStudyChanged) return;
     final deck = _studyCardDeckController.current;
     if (deck == null) {
       decide(stateForDirection(positive), dismissedPositive: positive);
@@ -2563,11 +2591,30 @@ class _CardStudyPageState extends State<CardStudyPage>
           sessionSelections: activeSessionSelections,
         );
 
+  bool _remoteStudyChanged = false;
+
+  bool _matchesSavedPosition(ActiveStudy saved, ActiveStudy expected) =>
+      saved.runId == expected.runId &&
+      saved.roundNumber == expected.roundNumber &&
+      saved.roundCompleted == expected.roundCompleted &&
+      listEquals(saved.queueIds, expected.queueIds) &&
+      listEquals(saved.queueBookIds, expected.queueBookIds);
+
+  void _deferRemoteStudy() {
+    if (_remoteStudyChanged || !mounted) return;
+    setState(() => _remoteStudyChanged = true);
+  }
+
   void _onLearningStateMerged() {
     _persistenceChain = _persistenceChain.then((_) async {
       if (!mounted || exiting) return;
       final latest = widget.store.getActiveStudyFor(_activeStudyStorageKey);
       final latestAt = latest?.updatedAt;
+      if (widget.preserveOpenStudy &&
+          (latest == null || latest.progress['id'] != _activeStudyProgressId)) {
+        _deferRemoteStudy();
+        return;
+      }
       if (latest == null ||
           latestAt == null ||
           (latest.progress['id'] == _activeStudyProgressId &&
@@ -2732,7 +2779,9 @@ class _CardStudyPageState extends State<CardStudyPage>
     bool progressChanged = false,
     bool allowProgressRegression = false,
   }) async {
-    if (queue.isEmpty || (exiting && !allowWhileExiting)) return;
+    if (_remoteStudyChanged ||
+        queue.isEmpty ||
+        (exiting && !allowWhileExiting)) return;
     final key = _activeStudyStorageKey;
     final saved = await widget.store.saveActiveStudyFor(key, _studySnapshot(),
         expectedUpdatedAt: _activeStudyUpdatedAt,
@@ -3021,7 +3070,8 @@ class _CardStudyPageState extends State<CardStudyPage>
     }
   }
 
-  void _scheduleDecisionPersistence(Word word, StudyState state) {
+  void _scheduleDecisionPersistence(Word word, StudyState state,
+      (int round, int completed)? expectedStudyPosition) {
     final queuedAt = Stopwatch()..start();
     final snapshot = _studySnapshot();
     final decisionId =
@@ -3039,6 +3089,7 @@ class _CardStudyPageState extends State<CardStudyPage>
             sessionIndexes: _sessionIndexesForWord(word),
             decisionId: decisionId,
             activeStudy: snapshot,
+            expectedStudyPosition: expectedStudyPosition,
           ));
       final markMs = markAt.elapsedMilliseconds;
       final persistAt = Stopwatch()..start();
@@ -3046,14 +3097,16 @@ class _CardStudyPageState extends State<CardStudyPage>
         if (queue.isNotEmpty && !exiting)
           await persistStudy(progressChanged: true);
       } else {
-        _activeStudyUpdatedAt =
-            widget.store.getActiveStudyFor(_activeStudyStorageKey)?.updatedAt;
-        _activeStudyProgressId = widget.store
-            .getActiveStudyFor(_activeStudyStorageKey)
-            ?.progress['id'] as String?;
-        _activeStudyRegressionEpoch = widget.store
-            .getActiveStudyFor(_activeStudyStorageKey)
-            ?.progress['regressionEpoch'] as String?;
+        final saved = widget.store.getActiveStudyFor(_activeStudyStorageKey);
+        if (expectedStudyPosition != null &&
+            (saved == null || !_matchesSavedPosition(saved, snapshot))) {
+          _deferRemoteStudy();
+          return;
+        }
+        _activeStudyUpdatedAt = saved?.updatedAt;
+        _activeStudyProgressId = saved?.progress['id'] as String?;
+        _activeStudyRegressionEpoch =
+            saved?.progress['regressionEpoch'] as String?;
       }
       final persistMs = persistAt.elapsedMilliseconds;
       if (queuedAt.elapsedMilliseconds >= 24 ||
@@ -3178,7 +3231,9 @@ class _CardStudyPageState extends State<CardStudyPage>
   }
 
   void decide(StudyState state, {bool? dismissedPositive}) {
-    if (queue.isEmpty || _decisionSaveFailed) return;
+    if (queue.isEmpty || _decisionSaveFailed || _remoteStudyChanged) return;
+    final expectedStudyPosition =
+        widget.preserveOpenStudy ? (roundNumber, roundCompleted) : null;
     final beforeQueue = _studyQueueTrace();
     // Advance before the asynchronous persistence chain begins.  Every
     // snapshot made for this tap therefore has a stable, monotonic position.
@@ -3235,7 +3290,25 @@ class _CardStudyPageState extends State<CardStudyPage>
                 sessionIndexes: _sessionIndexesForWord(word),
                 decisionId: decisionId,
                 activeStudy: snapshot,
+                expectedStudyPosition: expectedStudyPosition,
               ));
+          if (expectedStudyPosition != null && widget.decisionWriter == null) {
+            final saved = widget.store.getActiveStudyFor(_activeStudyStorageKey);
+            final positionChanged = remaining.isEmpty
+                ? saved != null
+                : saved == null || !_matchesSavedPosition(saved, snapshot);
+            if (positionChanged) {
+              if (mounted) {
+                setState(() {
+                  finishingStudy = false;
+                  roundTransitionPending = false;
+                  if (queue.isEmpty) queue.add(word);
+                });
+              }
+              _deferRemoteStudy();
+              return;
+            }
+          }
           if (remaining.isEmpty) {
             await _finishRound(recorded: widget.decisionWriter == null);
           } else {
@@ -3259,7 +3332,7 @@ class _CardStudyPageState extends State<CardStudyPage>
         }
       });
     } else {
-      _scheduleDecisionPersistence(word, state);
+      _scheduleDecisionPersistence(word, state, expectedStudyPosition);
     }
     if (mounted) {
       setState(() => _undoEntryDirection = null);
@@ -3881,7 +3954,7 @@ class _CardStudyPageState extends State<CardStudyPage>
         ]),
       );
   Future<void> undo({String source = 'unknown'}) async {
-    if (undoHistory.isEmpty) return;
+    if (undoHistory.isEmpty || _remoteStudyChanged) return;
     final beforeQueue = _studyQueueTrace();
     // Undo is a real action, not an old view arriving late.  Give it its own
     // later sequence so it is the only legal way to move a run backwards.
@@ -4143,7 +4216,12 @@ class _CardStudyPageState extends State<CardStudyPage>
                                 color: Color(0xFF8E8E93), fontSize: 11)),
                       ]),
                   const SizedBox(height: 12),
-                  ValueListenableBuilder<double>(
+                  if (_remoteStudyChanged)
+                    TextButton(
+                      onPressed: () => unawaited(requestExitStudy()),
+                      child: const Text('새 진도 도착 · 학습 나가기'),
+                    )
+                  else ValueListenableBuilder<double>(
                     valueListenable: _primaryDrag,
                     builder: (context, drag, _) {
                       final progress = (drag.abs() / 150).clamp(0.0, 1.0);
