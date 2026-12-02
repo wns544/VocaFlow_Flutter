@@ -2964,9 +2964,18 @@ class VocaStore {
     }
     await _queueStudyBookSave(word, bookId);
     if (recordAttempt && activeStudy != null) {
-      await saveActiveStudyFor(activeStudyKey(activeStudy), activeStudy,
-          markCloudChange: false);
-      if (activeStudy.queueIds.isEmpty &&
+      final key = activeStudyKey(activeStudy);
+      final current = getActiveStudyFor(key);
+      // Retain the card event, but an older open route must not replace or
+      // complete a different run that arrived while the decision was queued.
+      final differentRun = current?.runId != null &&
+          activeStudy.runId != null &&
+          current!.runId != activeStudy.runId;
+      final saved = differentRun
+          ? null
+          : await saveActiveStudyFor(key, activeStudy, markCloudChange: false);
+      if (saved != null &&
+          activeStudy.queueIds.isEmpty &&
           activeStudy.memorized >= activeStudy.total) {
         if (activeStudy.isRangeCourse && activeStudy.bookId != null) {
           await completeRangeCourse(activeStudy.bookId!,
@@ -2982,7 +2991,7 @@ class VocaStore {
         } else {
           await completeCurrentSession();
         }
-        await clearActiveStudyFor(activeStudyKey(activeStudy));
+        await clearActiveStudyFor(key);
       }
     }
     if (recordAttempt) {

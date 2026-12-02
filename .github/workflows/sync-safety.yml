@@ -42,15 +42,56 @@ jobs:
           google-chrome --headless --dump-dom --virtual-time-budget=10000 "file://$PWD/build/browser-sync-smoke/index.html" > build/browser-sync-smoke/result.html
           grep -q 'data-result="PASS"' build/browser-sync-smoke/result.html
       - run: |
+          npm install --no-save --prefix build/browser-tools playwright-core@1.56.1
           mkdir -p build/browser-storage-lab
           dart compile js tools/browser_storage_lab.dart -o build/browser-storage-lab/lab.js
           cp tools/browser_storage_lab.html build/browser-storage-lab/index.html
           node tools/serve_browser_lab.cjs > build/browser-storage-lab/server.log 2>&1 &
           LAB_PID=$!
           trap 'kill "$LAB_PID"' EXIT
-          for i in 1 2 3 4 5; do curl -fsS http://127.0.0.1:8769/ > /dev/null && break || sleep 1; done
-          google-chrome --headless --dump-dom --virtual-time-budget=10000 "http://127.0.0.1:8769/?auto=true" > build/browser-storage-lab/result.html
-          grep -q 'data-result="PASS"' build/browser-storage-lab/result.html
+          if ! curl -fsS --retry 5 --retry-connrefused http://127.0.0.1:8769/ > /dev/null; then
+            cat build/browser-storage-lab/server.log
+            exit 1
+          fi
+          CHROME_BIN="$(command -v google-chrome)" node <<'NODE'
+          const { chromium } = require('./build/browser-tools/node_modules/playwright-core');
+          (async () => {
+            const browser = await chromium.launch({ executablePath: process.env.CHROME_BIN });
+            try {
+              const context = await browser.newContext();
+              const page = await context.newPage();
+              page.on('pageerror', (error) => console.error(error));
+              await page.goto('http://127.0.0.1:8769/?auto=true');
+              try {
+                await page.locator('body[data-result]').waitFor({ timeout: 20000 });
+                const status = await page.locator('body').getAttribute('data-result');
+                if (status !== 'PASS') throw new Error(`Storage lab: ${status}`);
+              } finally {
+                console.log(await page.locator('#result').innerText());
+              }
+              const first = await context.newPage();
+              const second = await context.newPage();
+              await Promise.all([
+                first.goto('http://127.0.0.1:8769/?tab=A'),
+                second.goto('http://127.0.0.1:8769/?tab=B'),
+              ]);
+              await first.getByRole('button', { name: 'Guarded save' }).click();
+              await first.waitForFunction(() =>
+                document.querySelector('#result').textContent.includes('guarded-A'));
+              await second.getByRole('button', { name: 'Acquire writer' }).click();
+              await second.locator('body[data-result="ERROR"]').waitFor();
+              await first.close();
+              await second.getByRole('button', { name: 'Guarded save' }).click();
+              await second.waitForFunction(() => {
+                const disk = JSON.parse(document.querySelector('#result').textContent).guardedDisk;
+                return disk?.['guarded-A'] === 'pending-A' && disk?.['guarded-B'] === 'pending-B';
+              });
+              console.log('The second tab waited for ownership and preserved the first tab’s write.');
+            } finally {
+              await browser.close();
+            }
+          })().catch(error => { console.error(error); process.exitCode = 1; });
+          NODE
   firestore-rules:
     runs-on: ubuntu-latest
     timeout-minutes: 10

@@ -362,6 +362,43 @@ void main() {
     );
   });
 
+  test('a delayed final decision cannot complete or clear a different run',
+      () async {
+    final store = await VocaStore.load();
+    final word = Word(id: 1, term: '始', reading: 'はじめ', meaning: '시작');
+    final book = await store.addBook('review', [word]);
+    final otherRun = ActiveStudy(
+      queueIds: [word.id],
+      total: 1,
+      memorized: 0,
+      reviewed: const [],
+      revealed: false,
+      bookId: book.id,
+      sessionIndexes: const [],
+      runId: 'new-run',
+      roundTotal: 1,
+    );
+    final key = store.activeStudyKey(otherRun);
+    await store.saveActiveStudyFor(key, otherRun);
+    final finalDecision = ActiveStudy.fromJson({
+      ...otherRun.toJson(),
+      'queueIds': <int>[],
+      'memorized': 1,
+      'roundCompleted': 1,
+      'decisionSequence': 1,
+      'runId': 'old-run',
+    });
+    await store.mark(word, StudyState.memorized,
+        bookId: book.id,
+        decisionId: 'old-run-final-card',
+        activeStudy: finalDecision);
+    final restored = await VocaStore.load();
+    final active = restored.getActiveStudyFor(key)!;
+    expect(active.runId, 'new-run');
+    expect(active.queueIds, [word.id]);
+    expect(restored.resolveCard(book.id, word.id)!.correctCount, 1);
+  });
+
   test('same action ID cannot be restamped through a new view timestamp', () {
     final record = revision('s23', {'s23': 1}, 41, 100);
     final replica = SyncReplica('pc')..merge(envelope(record));

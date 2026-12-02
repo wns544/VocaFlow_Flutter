@@ -706,6 +706,7 @@ class _StartupFailureScreen extends StatelessWidget {
             const SizedBox(height: 20),
             FilledButton.icon(
               key: const ValueKey('retry-startup'),
+              style: const ButtonStyle(splashFactory: InkRipple.splashFactory),
               onPressed: onRetry,
               icon: const Icon(Icons.refresh_rounded),
               label: const Text('다시 시도'),
@@ -2583,6 +2584,7 @@ class _CardStudyPageState extends State<CardStudyPage>
           'incomingCompleted': latest.roundCompleted,
           'incomingProgressId': latest.progress['id'],
         });
+        if (latest.runId != _studyRunId) return;
         _activeStudyUpdatedAt = latestAt;
         _activeStudyProgressId = latest.progress['id'] as String?;
         _activeStudyRegressionEpoch =
@@ -3277,7 +3279,7 @@ class _CardStudyPageState extends State<CardStudyPage>
       sessionIndexes: activeSessionIndexes,
       sessionSelections: activeSessionSelections,
     );
-    await widget.store.clearActiveStudyFor(key);
+    if (!recorded) await widget.store.clearActiveStudyFor(key);
     completionValidated = true;
     if (mounted) setState(() {});
     unawaited(deleteResumeSnapshot());
