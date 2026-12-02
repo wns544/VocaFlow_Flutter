@@ -188,6 +188,24 @@ class CloudBackupOverview {
   int get totalWords => books.fold(0, (total, book) => total + book.wordCount);
 }
 
+class LearningSnapshotHeads {
+  LearningSnapshotHeads._(this._uid, this._snapshot);
+
+  final String _uid;
+  final QuerySnapshot<Map<String, dynamic>> _snapshot;
+
+  Map<String, String>? get revisions {
+    if (_snapshot.docs.isEmpty) return null;
+    final revisions = <String, String>{};
+    for (final doc in _snapshot.docs) {
+      final revision = doc.data()['revision'];
+      if (revision is! String || revision.isEmpty) return null;
+      revisions[doc.id] = revision;
+    }
+    return revisions;
+  }
+}
+
 class CloudBackup {
   CloudBackup({
     FirebaseAuth? auth,
@@ -296,18 +314,12 @@ class CloudBackup {
   /// An authoritative, head-only read for the no-change fast path. A cached
   /// Firestore result must not be allowed to claim that another device has
   /// made no progress.
-  Future<Map<String, String>?> readLearningRevisionsFromServer() =>
+  Future<LearningSnapshotHeads> readLearningHeadsFromServer() =>
       _runCloudOperation(() async {
+        final uid = _user.uid;
         final heads =
             await _syncV2Ref.get(const GetOptions(source: Source.server));
-        if (heads.docs.isEmpty) return null;
-        final revisions = <String, String>{};
-        for (final doc in heads.docs) {
-          final revision = doc.data()['revision'];
-          if (revision is! String || revision.isEmpty) return null;
-          revisions[doc.id] = revision;
-        }
-        return revisions;
+        return LearningSnapshotHeads._(uid, heads);
       }, timeout: _learningStateOperationTimeout);
 
   Stream<Map<String, dynamic>?> watchLegacySyncSignal() =>
@@ -909,15 +921,24 @@ class CloudBackup {
       }, timeout: _learningStateOperationTimeout);
 
   Future<List<Map<String, dynamic>>> downloadLearningStates() =>
+      downloadLearningStatesAt();
+
+  Future<List<Map<String, dynamic>>> downloadLearningStatesAt(
+          [LearningSnapshotHeads? verifiedHeads]) =>
       _runCloudOperation(() async {
         _lastDownloadedLearningUid = null;
         _lastDownloadedLearningRevisions = null;
         final uid = _user.uid;
-        final heads = await _syncV2Ref.get();
+        if (verifiedHeads != null && verifiedHeads._uid != uid) {
+          throw StateError('동기화 계정이 변경되었습니다.');
+        }
+        final heads = verifiedHeads?._snapshot ??
+            await _syncV2Ref.get(const GetOptions(source: Source.server));
         if (heads.docs.isEmpty) return downloadLegacyLearningStates();
         final result = <Map<String, dynamic>>[];
         final revisions = <String, String>{};
-        for (final doc in heads.docs) {
+        Future<Map<String, dynamic>> downloadDevice(
+            QueryDocumentSnapshot<Map<String, dynamic>> doc) async {
           final head = doc.data();
           final revision = head['revision'] as String;
           revisions[doc.id] = revision;
@@ -928,7 +949,7 @@ class CloudBackup {
                 .collection('versions')
                 .doc(revision)
                 .collection('chunks')
-                .get();
+                .get(const GetOptions(source: Source.server));
             final sorted = chunks.docs.map((d) => d.data()).toList()
               ..sort(
                   (a, b) => (a['index'] as int).compareTo(b['index'] as int));
@@ -949,8 +970,17 @@ class CloudBackup {
                 .removeWhere((old, _) => old.startsWith('$uid/${doc.id}/'));
             _syncPayloadCache[key] = payload;
           }
-          result.add(payload);
+          return payload;
         }
+        // Limit concurrent Firestore reads and payload decoding on phones and
+        // browsers with large collections. Preserve the original device order.
+        const parallelDownloads = 2;
+        for (var index = 0; index < heads.docs.length; index += parallelDownloads) {
+          result.addAll(await Future.wait(
+            heads.docs.skip(index).take(parallelDownloads).map(downloadDevice),
+          ));
+        }
+        if (_user.uid != uid) throw StateError('동기화 계정이 변경되었습니다.');
         _lastDownloadedLearningUid = uid;
         _lastDownloadedLearningRevisions = revisions;
         return result;

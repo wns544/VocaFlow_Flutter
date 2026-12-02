@@ -39,9 +39,19 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('다른 탭에서 VocaFlow를 사용 중입니다.'), findsOneWidget);
     blocked = false;
-    await tester.tap(find.byKey(const ValueKey('retry-startup')));
-    await tester.pumpAndSettle();
-    expect(find.byKey(const ValueKey('ready-app')), findsOneWidget);
+    final ready = find.byKey(const ValueKey('ready-app'));
+    // The retry loads durable storage, which can use real platform and file
+    // futures. Advancing only the widget test's fake clock can starve them.
+    await tester.runAsync(() async {
+      await tester.tap(find.byKey(const ValueKey('retry-startup')));
+      final elapsed = Stopwatch()..start();
+      while (ready.evaluate().isEmpty &&
+          elapsed.elapsed < const Duration(seconds: 5)) {
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+        await tester.pump();
+      }
+    });
+    expect(ready, findsOneWidget);
   });
 
   testWidgets('unsupported browser explains safe alternative without loading',

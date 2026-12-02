@@ -375,7 +375,6 @@ class _VocaFlowAppState extends State<VocaFlowApp> {
     var active = value.activeStudy;
     if (active != null &&
         value.resolveActiveWords(active).length != active.queueIds.length) {
-      await value.clearActiveStudy();
       active = null;
     }
     if (!mounted) return;
@@ -419,7 +418,7 @@ class _VocaFlowAppState extends State<VocaFlowApp> {
       },
     );
     final startupSyncUid =
-        kIsWeb && coordinator.enabled && coordinator.initialized
+        coordinator.enabled && coordinator.initialized
             ? coordinator.user?.uid
             : null;
     coordinator.start(initialMergeHandledByCallerForUid: startupSyncUid);
@@ -435,7 +434,8 @@ class _VocaFlowAppState extends State<VocaFlowApp> {
     }
     try {
       _recordStartupDiagnostic('startup_sync_started');
-      final operation = coordinator.mergeFromCloud(uploadMerged: false);
+      final operation = coordinator.mergeFromCloud(
+          uploadMerged: false, prefetchLearningHeads: true);
       final succeeded =
           kIsWeb ? await waitForStartupSync(operation) : await operation;
       _recordStartupDiagnostic(
@@ -468,8 +468,14 @@ class _VocaFlowAppState extends State<VocaFlowApp> {
 
   Future<void> _finishStartupSync() async {
     if (!mounted || startupSyncReady) return;
+    final value = store;
+    final active = value?.activeStudy;
     setState(() {
-      initialStudy = store?.activeStudy;
+      initialStudy = value != null &&
+              active != null &&
+              value.resolveActiveWords(active).length == active.queueIds.length
+          ? active
+          : null;
       startupSyncReady = true;
     });
     if (restorationNotified) return;
@@ -2522,13 +2528,21 @@ class _CardStudyPageState extends State<CardStudyPage>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.inactive ||
-        state == AppLifecycleState.paused ||
-        state == AppLifecycleState.detached ||
-        state == AppLifecycleState.hidden) {
-      unawaited(_flushStudyPersistence(requestBackup: true));
+    if (state == AppLifecycleState.resumed) {
+      _studyBackgrounded = false;
+    } else if (state != AppLifecycleState.inactive && !_studyBackgrounded) {
+      _studyBackgrounded = true;
+      unawaited(_flushStudyPersistence(requestBackup: true).catchError(
+        (Object error) {
+          NavigationTrace.record('study_background_save_failed', {
+            'error': error.toString(),
+          });
+        },
+      ));
     }
   }
+
+  bool _studyBackgrounded = false;
 
   String get _activeStudyStorageKey => isRangeCourse
       ? widget.store.currentCourseKey(activeBookId!)
@@ -3004,7 +3018,6 @@ class _CardStudyPageState extends State<CardStudyPage>
     PerformanceProbe.instance.event('decision_queued',
         {'operationId': decisionId, 'runSequence': snapshot.decisionSequence});
     Future<void> writeDecision() async {
-      await WidgetsBinding.instance.endOfFrame;
       final markAt = Stopwatch()..start();
       await (widget.decisionWriter?.call(word, state) ??
           widget.store.mark(
@@ -10410,6 +10423,100 @@ Future<bool> _saveEditedWord(
     BuildContext context, VocaStore store, Word updated, String bookId) async {
   final messenger = ScaffoldMessenger.maybeOf(context);
   try {
+    final original = store.books
+        .where((book) => book.id == bookId)
+        .expand((book) => book.words)
+        .where((word) => word.id == updated.id)
+        .firstOrNull;
+    if (original != null && original.meaning != updated.meaning) {
+      final baseline = original.copyWith();
+      final editingCoordinator = AutoBackupCoordinator.activeInstance;
+      final editingAccount = editingCoordinator?.user?.uid;
+      final candidates = store.matchingMeaningCards(updated, bookId);
+      if (candidates.isNotEmpty) {
+        final selected = <int>{};
+        final confirmed = await showDialog<bool>(
+          context: context,
+          builder: (context) => StatefulBuilder(
+            builder: (context, setDialogState) => AlertDialog(
+              title: const Text('같은 단어에도 뜻 반영'),
+              scrollable: true,
+              content: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  for (var index = 0; index < candidates.length; index++)
+                    CheckboxListTile(
+                      value: selected.contains(index),
+                      title: Text(candidates[index].bookName),
+                      subtitle: Text(candidates[index].word.meaning),
+                      onChanged: (checked) => setDialogState(() {
+                        if (checked == true) {
+                          selected.add(index);
+                        } else {
+                          selected.remove(index);
+                        }
+                      }),
+                    ),
+                ],
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.pop(context, false),
+                  child: const Text('취소'),
+                ),
+                FilledButton(
+                  onPressed: () => Navigator.pop(context, true),
+                  child: Text(selected.isEmpty ? '이 카드만 저장' : '선택한 카드도 저장'),
+                ),
+              ],
+            ),
+          ),
+        );
+        if (confirmed != true || !context.mounted) return false;
+        if (editingCoordinator?.user?.uid != editingAccount) {
+          throw StateError('편집 중 동기화 계정이 변경되었습니다.');
+        }
+        if (selected.isNotEmpty) {
+          final operations = await store.updateWordWithMatchingMeanings(
+            updated,
+            bookId: bookId,
+            original: baseline,
+            targets: [for (final index in selected) candidates[index]],
+          );
+          final coordinator = AutoBackupCoordinator.activeInstance;
+          final account = coordinator?.user?.uid;
+          if (coordinator == null || !identical(coordinator.store, store)) {
+            messenger?.showSnackBar(
+              const SnackBar(content: Text('선택한 카드의 뜻을 기기에 저장했어요.')),
+            );
+            return true;
+          }
+          unawaited(() async {
+            final results = await Future.wait(
+              operations.map((operation) async {
+                try {
+                  return await coordinator.saveEditedCard(operation);
+                } catch (_) {
+                  return CardSaveOutcome.failed;
+                }
+              }),
+            );
+            if (messenger == null ||
+                !messenger.mounted ||
+                coordinator.user?.uid != account) {
+              return;
+            }
+            final saved = results.where((r) => r == CardSaveOutcome.saved).length;
+            messenger.showSnackBar(SnackBar(
+              content: Text(saved == results.length
+                  ? '카드 ${results.length}장의 뜻을 서버에 저장했어요.'
+                  : '서버 저장 확인 $saved장 · 미확인 ${results.length - saved}장'),
+            ));
+          }());
+          return true;
+        }
+      }
+    }
     final operation = await store.updateWord(updated, bookId: bookId);
     if (operation == null) return true;
     final feedbackKey = '$bookId/${updated.id}';

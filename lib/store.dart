@@ -6,6 +6,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'cloud_change_tracker.dart';
 import 'card_sync.dart';
+import 'pronunciation/pitch_accent.dart';
 import 'kanji_lookup.dart';
 import 'large_local_store.dart';
 import 'performance_probe.dart';
@@ -2168,6 +2169,84 @@ class VocaStore {
   /// keeps old deep links usable while refusing ambiguous duplicate IDs.
   Future<CardChange?> updateWord(Word updated, {required String bookId}) =>
       runLocalMutation(() => _updateWord(updated, bookId: bookId));
+
+  List<({String bookId, String bookName, Word word})> matchingMeaningCards(
+      Word source, String sourceBookId) {
+    final term = source.term.trim();
+    final reading = normalizeJapaneseReading(source.reading);
+    if (term.isEmpty || reading.isEmpty) return [];
+    return [
+      for (final book in books)
+        if (book.id != sourceBookId)
+          for (final word in book.words)
+            if (word.term.trim() == term &&
+                normalizeJapaneseReading(word.reading) == reading &&
+                word.meaning != source.meaning)
+              (bookId: book.id, bookName: book.name, word: word.copyWith()),
+    ];
+  }
+
+  Future<List<CardChange>> updateWordWithMatchingMeanings(
+    Word updated, {
+    required String bookId,
+    required Word original,
+    required List<({String bookId, String bookName, Word word})> targets,
+  }) =>
+      runLocalMutation(() async {
+        for (final affectedBook in {bookId, ...targets.map((t) => t.bookId)}) {
+          await onBeforeBookMutation?.call(affectedBook, 'edit');
+        }
+        final source = books
+            .where((book) => book.id == bookId)
+            .expand((book) => book.words)
+            .firstWhere((word) => word.id == updated.id);
+        final eligible = {
+          for (final match in matchingMeaningCards(updated, bookId))
+            (match.bookId, match.word.id): match.word,
+        };
+        if (source.id != original.id ||
+            !mapEquals(_cardTextFields(source), _cardTextFields(original)) ||
+            targets.any((target) =>
+                eligible[(target.bookId, target.word.id)]?.meaning !=
+                target.word.meaning)) {
+          throw StateError('카드가 변경되었습니다. 적용 대상을 다시 확인해 주세요.');
+        }
+        final before = _cardTextFields(source);
+        final after = _cardTextFields(updated);
+        final operations = await cardChanges.enqueueBatch([
+          {
+            'kind': 'cardPatch',
+            'bookId': bookId,
+            'wordId': source.id,
+            'fields': {
+              for (final key in after.keys)
+                if (before[key] != after[key]) key: after[key],
+            },
+            'before': {
+              for (final key in before.keys)
+                if (before[key] != after[key]) key: before[key],
+            },
+          },
+          for (final target in targets)
+            {
+              'kind': 'cardPatch',
+              'bookId': target.bookId,
+              'wordId': target.word.id,
+              'fields': {'meaning': updated.meaning},
+              'before': {'meaning': target.word.meaning},
+            },
+        ], notify: false);
+        for (final operation in operations) {
+          final book = books.firstWhere((book) => book.id == operation.bookId);
+          final word = book.words.firstWhere((word) => word.id == operation.wordId);
+          _overlayPendingCardFields(word, book.id);
+        }
+        await _saveBooks();
+        wordSearch.invalidate();
+        cardContentRevision.value++;
+        cardChanges.notifyChanged();
+        return operations;
+      });
 
   Future<CardChange?> _updateWord(Word updated,
       {required String bookId}) async {

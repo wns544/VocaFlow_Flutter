@@ -318,6 +318,50 @@ void main() {
     expect(restored.resolveCard(second.id, 2)!.meaning, '둘째');
   });
 
+  test('ten local decisions survive a delayed snapshot and restart', () async {
+    final store = await VocaStore.load();
+    final book = await store.addBook('review', [
+      for (var id = 1; id <= 12; id++)
+        Word(id: id, term: 'card $id', reading: 'card $id', meaning: '$id'),
+    ]);
+    final startedAt = DateTime.utc(2026, 10, 24, 8);
+    ActiveStudy progress(int completed, {String? runId}) => ActiveStudy(
+          queueIds: [for (var id = completed + 1; id <= 12; id++) id],
+          total: 12,
+          memorized: completed,
+          reviewed: const [],
+          revealed: false,
+          bookId: book.id,
+          sessionIndexes: const [],
+          roundNumber: 1,
+          roundTotal: 12,
+          roundCompleted: completed,
+          startedAt: startedAt,
+          runId: runId,
+          decisionSequence: completed,
+        );
+    final key = store.activeStudyKey(progress(0));
+    final first = (await store.saveActiveStudyFor(key, progress(0)))!;
+    final delayed = await store.syncV2Snapshot();
+    for (var index = 0; index < 10; index++) {
+      await store.mark(book.words[index], StudyState.memorized,
+          bookId: book.id,
+          decisionId: 'delayed-test-$index',
+          activeStudy: progress(index + 1, runId: first.runId));
+    }
+    await store.applySyncV2([delayed]);
+    var restored = await VocaStore.load();
+    await restored.applySyncV2([delayed]);
+    restored = await VocaStore.load();
+    final active = restored.getActiveStudyFor(key)!;
+    expect(active.roundCompleted, 10);
+    expect(active.queueIds, [11, 12]);
+    expect(
+      [for (var id = 1; id <= 12; id++) restored.resolveCard(book.id, id)!.correctCount],
+      [for (var id = 1; id <= 12; id++) id <= 10 ? 1 : 0],
+    );
+  });
+
   test('same action ID cannot be restamped through a new view timestamp', () {
     final record = revision('s23', {'s23': 1}, 41, 100);
     final replica = SyncReplica('pc')..merge(envelope(record));

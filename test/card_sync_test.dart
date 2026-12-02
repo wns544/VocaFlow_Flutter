@@ -3,8 +3,55 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:shared_preferences_platform_interface/shared_preferences_platform_interface.dart';
 import 'package:vocaflow/card_sync.dart';
+import 'package:vocaflow/models.dart';
+import 'package:vocaflow/store.dart';
 
 void main() {
+  test('matching meanings update selected books and recover from local storage',
+      () async {
+    SharedPreferences.setMockInitialValues({});
+    final store = await VocaStore.load();
+    final source = Word(term: 'わざわざ', reading: 'わざわざ', meaning: '일부러');
+    final other = Word(term: 'わざわざ', reading: 'ワザワザ', meaning: '일부러');
+    final different =
+        Word(term: 'わざわざ', reading: 'わざ', meaning: '다른 읽기');
+    final a = await store.addBook('A', [source]);
+    final b = await store.addBook('B', [other, different]);
+    final updated = source.copyWith(meaning: '굳이', example: '例文');
+    final targets = store.matchingMeaningCards(updated, a.id);
+    expect(targets.map((card) => card.word.id), [other.id]);
+    final changes = await store.updateWordWithMatchingMeanings(updated,
+        bookId: a.id, original: source.copyWith(), targets: targets);
+    expect(changes.map((change) => change.bookId), [a.id, b.id]);
+    expect(changes.last.fields, {'meaning': '굳이'});
+    final reloaded = await VocaStore.load();
+    final cards = reloaded.books.firstWhere((book) => book.id == b.id).words;
+    expect(cards.map((card) => card.meaning), ['굳이', '다른 읽기']);
+    expect(cards.first.example, other.example);
+  });
+
+  test('a changed matching card invalidates the whole confirmed meaning edit',
+      () async {
+    SharedPreferences.setMockInitialValues({});
+    final store = await VocaStore.load();
+    final source = Word(term: 'わざわざ', reading: 'わざわざ', meaning: '일부러');
+    final other = source.copyWith();
+    final a = await store.addBook('A', [source]);
+    final b = await store.addBook('B', [other]);
+    final updated = source.copyWith(meaning: '굳이');
+    final confirmed = store.matchingMeaningCards(updated, a.id);
+    await store.updateWord(other.copyWith(meaning: '일부러 애써'), bookId: b.id);
+    final pending = store.cardChanges.pendingCount;
+    await expectLater(
+      store.updateWordWithMatchingMeanings(updated,
+          bookId: a.id, original: source.copyWith(), targets: confirmed),
+      throwsStateError,
+    );
+    expect(source.meaning, '일부러');
+    expect(other.meaning, '일부러 애써');
+    expect(store.cardChanges.pendingCount, pending);
+  });
+
   test('late account A receipt cannot clear account B edits to the same card',
       () async {
     SharedPreferences.setMockInitialValues({});

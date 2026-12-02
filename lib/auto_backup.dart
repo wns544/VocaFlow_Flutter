@@ -1018,6 +1018,7 @@ class AutoBackupCoordinator with WidgetsBindingObserver {
     bool uploadMerged = true,
     bool pullManagedBooks = true,
     bool pullLearningState = true,
+    bool prefetchLearningHeads = false,
     String reason = '클라우드 확인',
   }) async {
     await _prepareAccount();
@@ -1029,6 +1030,17 @@ class AutoBackupCoordinator with WidgetsBindingObserver {
       final current = user;
       if (current != null)
         await store.cloudChanges.activateAccount(current.uid);
+      // Fetch only the small server metadata while book synchronization runs.
+      // Resolve and apply learning data after book dependencies are available.
+      final learningHeads = prefetchLearningHeads &&
+              pullLearningState &&
+              enabled &&
+              initialized &&
+              store.hasDurableLearningCache
+          ? _readLearningHeads()
+              .then<LearningSnapshotHeads?>((heads) => heads,
+                  onError: (Object _, StackTrace __) => null)
+          : null;
       // A foreground resume normally needs only learning-state data. Avoid
       // decoding every card on the UI isolate unless this is an initial/manual
       // sync, another device has signalled a book change, or a local book must
@@ -1043,8 +1055,13 @@ class AutoBackupCoordinator with WidgetsBindingObserver {
         }
       }
       if (pullLearningState && enabled && initialized) {
+        if (user?.uid != current?.uid) return false;
         await _pullLearningState(
-            reason: reason, ownsGate: true, pullManagedBooks: false);
+          reason: reason,
+          ownsGate: true,
+          pullManagedBooks: false,
+          prefetchedHeads: await learningHeads,
+        );
       }
       if (pullLearningState &&
           enabled &&
@@ -1406,11 +1423,16 @@ class AutoBackupCoordinator with WidgetsBindingObserver {
     }
   }
 
+  Future<LearningSnapshotHeads> _readLearningHeads() =>
+      PerformanceProbe.measure(
+          'learning_read_heads', cloud.readLearningHeadsFromServer);
+
   Future<void> _pullLearningState({
     required String reason,
     bool ownsGate = false,
     bool pullManagedBooks = true,
     bool forceFull = false,
+    LearningSnapshotHeads? prefetchedHeads,
   }) async {
     if (!ownsGate && _syncing) return;
     learningStateVerified = false;
@@ -1435,6 +1457,7 @@ class AutoBackupCoordinator with WidgetsBindingObserver {
         await wordRelations.syncFromCloud();
       }
       final local = store.cloudChanges.snapshot;
+      var verifiedHeads = prefetchedHeads;
       if (accountId != null &&
           _mergedLearningAccountId != accountId &&
           store.hasDurableLearningCache) {
@@ -1454,8 +1477,8 @@ class AutoBackupCoordinator with WidgetsBindingObserver {
               _mergedLearningGeneration == local.learningStateGeneration)) {
         // A network/permission failure must surface as a retryable failure,
         // never as proof that a cached head is still current.
-        final serverRevisions = await PerformanceProbe.measure(
-            'learning_read_heads', cloud.readLearningRevisionsFromServer);
+        verifiedHeads ??= await _readLearningHeads();
+        final serverRevisions = verifiedHeads.revisions;
         final latestLocal = store.cloudChanges.snapshot;
         if (user?.uid == accountId &&
             (canSkipLearningMerge(
@@ -1486,7 +1509,10 @@ class AutoBackupCoordinator with WidgetsBindingObserver {
         }
       }
       final snapshots = await PerformanceProbe.measure(
-          'learning_download', cloud.downloadLearningStates);
+          'learning_download',
+          () => verifiedHeads == null
+              ? cloud.downloadLearningStates()
+              : cloud.downloadLearningStatesAt(verifiedHeads));
       if (user?.uid != accountId) return;
       if (snapshots.every((snapshot) => snapshot['schema'] != 2)) {
         await store.importLegacyForSyncV2(snapshots);
