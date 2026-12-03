@@ -560,12 +560,54 @@ class _VocaFlowAppState extends State<VocaFlowApp> {
       return;
     }
     final account = coordinator.user?.uid;
+    Map<String, Object?> localFallbackState() {
+      final hasDurableCache = store?.hasDurableLearningCache == true;
+      final accountMatches = account != null &&
+          store?.localLearningCacheBelongsTo(account) == true;
+      final allowed =
+          account != null && store?.canOpenCachedAppFor(account) == true;
+      final blockedReason = account == null
+          ? 'cloud_account_not_ready'
+          : !accountMatches
+              ? 'local_account_mismatch'
+              : !hasDurableCache
+                  ? 'local_learning_cache_incomplete'
+                  : null;
+      return {
+        'allowed': allowed,
+        'blockedReason': blockedReason,
+        'hasDurableLearningCache': hasDurableCache,
+        'localCacheMatchesCloudAccount': accountMatches,
+        'hasValidLocalStudy': initialStudy != null,
+      };
+    }
+
+    _recordStartupDiagnostic('startup_local_fallback_check',
+        data: localFallbackState());
+    var fallbackBlockRecorded = false;
     void openCachedApp() {
-      if (!mounted ||
-          startupSyncReady ||
-          account == null ||
-          coordinator.user?.uid != account ||
-          store?.canOpenCachedAppFor(account) != true) {
+      if (!mounted || startupSyncReady) return;
+      if (account == null || coordinator.user?.uid != account) {
+        if (!fallbackBlockRecorded) {
+          fallbackBlockRecorded = true;
+          _recordStartupDiagnostic('startup_local_fallback_blocked', data: {
+            'reason': account == null
+                ? 'cloud_account_not_ready'
+                : 'cloud_account_changed',
+            ...localFallbackState(),
+          });
+        }
+        return;
+      }
+      final fallbackState = localFallbackState();
+      if (fallbackState['allowed'] != true) {
+        if (!fallbackBlockRecorded) {
+          fallbackBlockRecorded = true;
+          _recordStartupDiagnostic('startup_local_fallback_blocked', data: {
+            ...fallbackState,
+            'reason': fallbackState['blockedReason'] ?? 'unknown',
+          });
+        }
         return;
       }
       final cachedStudy = initialStudy;

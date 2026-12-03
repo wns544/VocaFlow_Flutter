@@ -566,8 +566,10 @@ class VocaStore {
   bool _loadedReplicaFromDurableStore = false;
   bool get hasDurableLearningCache =>
       _loadedBooksFromDurableStore && _loadedReplicaFromDurableStore;
+  bool localLearningCacheBelongsTo(String uid) =>
+      _prefs.getString(_lastActiveAccountKey) == uid;
   bool canOpenCachedAppFor(String uid) =>
-      _prefs.getString(_lastActiveAccountKey) == uid && hasDurableLearningCache;
+      localLearningCacheBelongsTo(uid) && hasDurableLearningCache;
   bool canResumeCachedStudyFor(String uid) =>
       canOpenCachedAppFor(uid) && activeStudy != null;
   Future<void> _syncWork = Future<void>.value();
