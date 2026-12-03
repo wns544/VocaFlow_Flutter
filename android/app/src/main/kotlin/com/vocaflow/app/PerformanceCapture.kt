@@ -76,7 +76,11 @@ class PerformanceCapture(private val context: Context) {
         if (backup.isFile) copy(backup, File(target, backup.name))
         // Auth preferences are deliberately excluded. Derived audio/cache and
         // the old diagnostics journal are not needed to recover study data.
-        for (name in listOf("book_archives", "large_local_store")) {
+        for (name in listOf(
+            "book_archives",
+            "large_local_store_v1",
+            "large_local_store",
+        )) {
             val source = File(context.filesDir, name)
             if (source.isDirectory) source.walkTopDown().filter { it.isFile }.forEach {
                 copy(it, File(target, "$name/${it.relativeTo(source).path}"))
