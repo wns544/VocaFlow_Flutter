@@ -387,24 +387,32 @@ class _VocaFlowAppState extends State<VocaFlowApp> {
     });
     final firebaseInitialization =
         widget.firebaseInitialization ?? Future<bool>.value(firebaseReady);
-    final ready = kIsWeb
-        ? await waitForStartupSync(
-            firebaseInitialization,
-            timeout: const Duration(seconds: 8),
-          )
-        : await firebaseInitialization;
+    // Firebase initialization may be slow or temporarily unavailable. Keep
+    // the native first screen responsive too: let the locally loaded store
+    // open after a short deadline, then attach the cloud coordinator when the
+    // same initialization future eventually succeeds. This does not cancel
+    // or skip the merge; it only moves it behind the usable local screen.
+    final firebaseReadyBeforeDeadline = await waitForStartupSync(
+      firebaseInitialization,
+      timeout: const Duration(seconds: 2),
+    );
     if (!mounted) return;
-    if (!ready) {
+    if (!firebaseReadyBeforeDeadline) {
+      // Treat a cached study opened before auth/cloud setup exactly like one
+      // opened before the cloud merge. A late remote session must not replace
+      // the card currently in front of the learner without their choice.
+      openedBeforeCloudSync = initialStudy != null;
       await _finishStartupSync();
-      if (kIsWeb) {
-        // Firebase initialization can stall in a browser profile with an old
-        // auth/cache state. Open the local app after the deadline, but keep
-        // the original future alive so cloud sync attaches automatically if
-        // Firebase recovers later. No local or remote data is discarded.
-        unawaited(firebaseInitialization.then((lateReady) async {
-          if (lateReady) await _startCloudSync(value);
-        }).catchError((Object _) {}));
-      }
+      _recordStartupDiagnostic('startup_firebase_deferred', data: {
+        'timeoutSeconds': 2,
+        'platform': kIsWeb ? 'web' : 'native',
+      });
+      // Future.timeout does not cancel its source. Cloud sync can still start
+      // once Firebase recovers, including after the learner has opened a
+      // cached session and made additional local decisions.
+      unawaited(firebaseInitialization.then((lateReady) async {
+        if (lateReady) await _startCloudSync(value);
+      }).catchError((Object _) {}));
       return;
     }
     await _startCloudSync(value);
