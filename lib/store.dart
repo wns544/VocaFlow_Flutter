@@ -563,10 +563,10 @@ class VocaStore {
   bool _loadedReplicaFromDurableStore = false;
   bool get hasDurableLearningCache =>
       _loadedBooksFromDurableStore && _loadedReplicaFromDurableStore;
+  bool canOpenCachedAppFor(String uid) =>
+      _prefs.getString(_lastActiveAccountKey) == uid && hasDurableLearningCache;
   bool canResumeCachedStudyFor(String uid) =>
-      _prefs.getString(_lastActiveAccountKey) == uid &&
-      hasDurableLearningCache &&
-      activeStudy != null;
+      canOpenCachedAppFor(uid) && activeStudy != null;
   Future<void> _syncWork = Future<void>.value();
   Future<void> Function()? beforeRemoteApply;
   bool _applyingReplica = false;
@@ -2954,7 +2954,10 @@ class VocaStore {
     if (recordAttempt) {
       // Write the inverse data before mutating the word. If the process dies
       // during this decision, this record is enough to restore the card.
-      await cloudChanges.recordDiagnostic('study_decision_prepared', data: {
+      // Diagnostics are supplementary evidence; the durable local decision
+      // journal above is the recovery source. Do not make the next card wait
+      // for a diagnostic sequence preference write or log-file append.
+      unawaited(cloudChanges.recordDiagnostic('study_decision_prepared', data: {
         'recoveryId': recoveryId,
         'bookId': bookId,
         'wordId': word.id,
@@ -2967,7 +2970,7 @@ class VocaStore {
         'beforeLastStudiedAt': beforeLastStudiedAt?.toIso8601String(),
         'beforeLastWrongAt': beforeLastWrongAt?.toIso8601String(),
         'sessionIndexes': sessionIndexes,
-      });
+      }));
     }
     word.state = state;
     if (recordAttempt) {
@@ -3037,7 +3040,7 @@ class VocaStore {
     }
     if (recordAttempt) {
       await cloudChanges.markLearningState();
-      await cloudChanges.recordDiagnostic('card_decision_committed', data: {
+      unawaited(cloudChanges.recordDiagnostic('card_decision_committed', data: {
         'recoveryId': recoveryId,
         'bookId': bookId,
         'wordId': word.id,
@@ -3051,7 +3054,7 @@ class VocaStore {
         'beforeWrongCount': beforeWrong,
         'afterWrongCount': word.wrongCount,
         'sessionIndexes': sessionIndexes,
-      });
+      }));
       await _prefs.setStringList(
           receiptKey,
           [...receipts, decisionId]

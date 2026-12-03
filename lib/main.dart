@@ -434,20 +434,23 @@ class _VocaFlowAppState extends State<VocaFlowApp> {
       return;
     }
     final account = coordinator.user?.uid;
-    void openCachedStudy() {
+    void openCachedApp() {
       if (!mounted ||
           startupSyncReady ||
           account == null ||
           coordinator.user?.uid != account ||
-          store?.canResumeCachedStudyFor(account) != true) {
+          store?.canOpenCachedAppFor(account) != true) {
         return;
       }
-      openedBeforeCloudSync = true;
-      _recordStartupDiagnostic('startup_opened_cached_study');
+      final cachedStudy = initialStudy;
+      openedBeforeCloudSync = cachedStudy != null;
+      _recordStartupDiagnostic('startup_opened_cached_app', data: {
+        'hasCachedStudy': cachedStudy != null,
+      });
       unawaited(_finishStartupSync());
     }
 
-    final cachedDeadline = Timer(const Duration(seconds: 2), openCachedStudy);
+    final cachedDeadline = Timer(const Duration(seconds: 2), openCachedApp);
     try {
       _recordStartupDiagnostic('startup_sync_started');
       final operation = coordinator.mergeFromCloud(
@@ -464,7 +467,7 @@ class _VocaFlowAppState extends State<VocaFlowApp> {
       );
       final succeeded =
           kIsWeb ? await waitForStartupSync(operation) : await operation;
-      if (!succeeded) openCachedStudy();
+      if (!succeeded) openCachedApp();
       _recordStartupDiagnostic(
         succeeded ? 'startup_sync_succeeded' : 'startup_sync_incomplete',
         data: {
@@ -472,7 +475,7 @@ class _VocaFlowAppState extends State<VocaFlowApp> {
         },
       );
     } catch (error) {
-      openCachedStudy();
+      openCachedApp();
       _recordStartupDiagnostic('startup_sync_failed', data: {
         'error': error.toString(),
       });
