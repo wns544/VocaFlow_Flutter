@@ -566,13 +566,14 @@ class AutoBackupCoordinator with WidgetsBindingObserver {
 
   void _scheduleRemoteRetry() {
     if (_retryBudgetExhausted) return;
+    // Remote listeners can report a transient Firestore `unavailable` while
+    // the app stays open. Keep the retry ceiling at one minute so a healthy
+    // connection does not leave a progress notification stale for 5–15 min.
     const delays = [
       Duration(seconds: 5),
       Duration(seconds: 15),
       Duration(seconds: 30),
       Duration(seconds: 60),
-      Duration(minutes: 5),
-      Duration(minutes: 15),
     ];
     final delay = delays[_remoteRetryCount.clamp(0, delays.length - 1).toInt()];
     _remoteRetryCount++;
@@ -2197,13 +2198,14 @@ class AutoBackupCoordinator with WidgetsBindingObserver {
       'stackPreview': stackPreview,
       'failureCountBefore': _failureCount,
     });
+    // A transient Firestore outage should recover promptly when the service
+    // returns; the coordinator serializes requests, and connectivity/app
+    // resume also triggers an immediate retry. Cap foreground retries at 1m.
     const delays = [
       Duration(seconds: 5),
       Duration(seconds: 15),
       Duration(seconds: 30),
       Duration(seconds: 60),
-      Duration(minutes: 5),
-      Duration(minutes: 15),
     ];
     _failureCount++;
     final retryable = store.cloudChanges.learningStateDirty ||
