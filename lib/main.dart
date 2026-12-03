@@ -354,11 +354,17 @@ class _VocaFlowAppState extends State<VocaFlowApp> {
     }
     unawaited(_loadLocalState().catchError((Object error, StackTrace stack) {
       debugPrint('VOCASTARTUP local load failed: $error\n$stack');
-      NavigationTrace.record('startup_local_load_failed', {
-        'elapsedMs': _startupClock.elapsedMilliseconds,
-        'phasesMs': Map<String, int>.of(_startupPhasesMs),
-        'errorType': error.runtimeType.toString(),
-      });
+      // A failed web-writer acquisition must be a true no-op. NavigationTrace
+      // may still be bound to a previous app instance in tests or embedded
+      // hosts; writing through that stale tracker would mutate shared storage
+      // before this instance owns the local store.
+      if (store != null) {
+        _recordStartupDiagnostic('startup_local_load_failed', data: {
+          'elapsedMs': _startupClock.elapsedMilliseconds,
+          'phasesMs': Map<String, int>.of(_startupPhasesMs),
+          'errorType': error.runtimeType.toString(),
+        });
+      }
       _detachStartupFrameTimings();
       if (!mounted) return;
       setState(() {
