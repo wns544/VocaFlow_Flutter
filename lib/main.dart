@@ -2826,33 +2826,40 @@ class _CardStudyPageState extends State<CardStudyPage>
     }
   }
 
-  ActiveStudy _studySnapshot() => ActiveStudy.fromJson(ActiveStudy(
-        queueIds: queue.map((word) => word.id).toList(),
-        queueBookIds: _completeBookIdList(queue),
-        total: total,
-        memorized: memorized,
-        reviewed: reviewed.toList(),
-        revealed: revealed,
-        bookId: activeBookId,
-        sessionIndexes: activeSessionIndexes,
-        lastWordId: lastWord?.id,
-        lastState: lastState,
-        undoHistory: List.of(undoHistory),
-        seenWordIds: seenWordIds.toList(),
-        roundNumber: roundNumber,
-        roundTotal: roundTotal,
-        roundCompleted: roundCompleted,
-        roundUnknownIds: roundUnknown.map((word) => word.id).toList(),
-        roundUnknownBookIds: _completeBookIdList(roundUnknown),
-        sessionSelections: activeSessionSelections,
-        lastWordBookId: lastWord == null ? null : _bookIdForWord(lastWord!),
-        rangeStart: activeRangeStart,
-        rangeEnd: activeRangeEnd,
-        sourceMode: activeSourceMode,
-        startedAt: _studyStartedAt,
-        runId: _studyRunId,
-        decisionSequence: _decisionSequence,
-      ).toJson());
+  ActiveStudy _studySnapshot() {
+    final now = DateTime.now();
+    return ActiveStudy(
+      queueIds: queue.map((word) => word.id).toList(),
+      queueBookIds: _completeBookIdList(queue),
+      total: total,
+      memorized: memorized,
+      reviewed: reviewed.toList(),
+      revealed: revealed,
+      bookId: activeBookId,
+      sessionIndexes: List<int>.of(activeSessionIndexes),
+      lastWordId: lastWord?.id,
+      lastState: lastState,
+      undoHistory: List<StudyDecision>.of(undoHistory),
+      seenWordIds: seenWordIds.toList(),
+      roundNumber: roundNumber,
+      roundTotal: roundTotal,
+      roundCompleted: roundCompleted,
+      roundUnknownIds: roundUnknown.map((word) => word.id).toList(),
+      roundUnknownBookIds: _completeBookIdList(roundUnknown),
+      sessionSelections: {
+        for (final entry in activeSessionSelections.entries)
+          entry.key: List<int>.of(entry.value),
+      },
+      lastWordBookId: lastWord == null ? null : _bookIdForWord(lastWord!),
+      rangeStart: activeRangeStart,
+      rangeEnd: activeRangeEnd,
+      sourceMode: activeSourceMode,
+      startedAt: _studyStartedAt,
+      updatedAt: now,
+      runId: _studyRunId,
+      decisionSequence: _decisionSequence,
+    );
+  }
 
   bool _matchesStoredWord(Word candidate, Word word) => candidate.id == word.id;
 
