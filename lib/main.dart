@@ -2258,6 +2258,7 @@ class _CardStudyPageState extends State<CardStudyPage>
   int _flipSlowFrameCount = 0;
   int _flipBuildMaxUs = 0;
   int _flipRasterMaxUs = 0;
+  int? _flipInputToFrameUs;
   DateTime? _swipeMeasureUntil;
   Timer? _swipeMeasureTimer;
   int _swipeMeasureGeneration = 0;
@@ -2265,6 +2266,7 @@ class _CardStudyPageState extends State<CardStudyPage>
   int _swipeSlowFrameCount = 0;
   int _swipeBuildMaxUs = 0;
   int _swipeRasterMaxUs = 0;
+  int? _swipeInputToFrameUs;
   static const _studyFrameSummaryInterval = Duration(seconds: 30);
   final _studyFrameMetrics = FrameMetricsWindow();
   Timer? _studyFrameSummaryTimer;
@@ -2290,6 +2292,12 @@ class _CardStudyPageState extends State<CardStudyPage>
     _flipSlowFrameCount = 0;
     _flipBuildMaxUs = 0;
     _flipRasterMaxUs = 0;
+    _flipInputToFrameUs = null;
+    final inputWatch = Stopwatch()..start();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || generation != _flipMeasureGeneration) return;
+      _flipInputToFrameUs = inputWatch.elapsedMicroseconds;
+    });
     _flipMeasureTimer = Timer(const Duration(milliseconds: 600), () {
       if (!mounted || generation != _flipMeasureGeneration) return;
       _flipMeasureUntil = null;
@@ -2300,6 +2308,7 @@ class _CardStudyPageState extends State<CardStudyPage>
         'slow16ms': _flipSlowFrameCount,
         'buildMaxUs': _flipBuildMaxUs,
         'rasterMaxUs': _flipRasterMaxUs,
+        'inputToFirstFrameUs': _flipInputToFrameUs,
       });
     });
   }
@@ -2313,6 +2322,12 @@ class _CardStudyPageState extends State<CardStudyPage>
     _swipeSlowFrameCount = 0;
     _swipeBuildMaxUs = 0;
     _swipeRasterMaxUs = 0;
+    _swipeInputToFrameUs = null;
+    final inputWatch = Stopwatch()..start();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || generation != _swipeMeasureGeneration) return;
+      _swipeInputToFrameUs = inputWatch.elapsedMicroseconds;
+    });
     _swipeMeasureTimer = Timer(const Duration(milliseconds: 550), () {
       if (!mounted || generation != _swipeMeasureGeneration) return;
       _swipeMeasureUntil = null;
@@ -2323,6 +2338,7 @@ class _CardStudyPageState extends State<CardStudyPage>
         'slow16ms': _swipeSlowFrameCount,
         'buildMaxUs': _swipeBuildMaxUs,
         'rasterMaxUs': _swipeRasterMaxUs,
+        'inputToFirstFrameUs': _swipeInputToFrameUs,
       });
     });
   }
