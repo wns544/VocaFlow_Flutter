@@ -1612,6 +1612,12 @@ class AutoBackupCoordinator with WidgetsBindingObserver {
                     : cloud.downloadLearningStatesAt(verifiedHeads),
               ));
       if (user?.uid != accountId) return;
+      final downloadMetrics = cloud.lastLearningDownloadMetrics;
+      if (downloadMetrics != null) {
+        unawaited(store.cloudChanges.recordDiagnostic(
+            'learning_download_breakdown',
+            data: {'reason': reason, ...downloadMetrics}));
+      }
       if (snapshots.every((snapshot) => snapshot['schema'] != 2)) {
         await store.importLegacyForSyncV2(snapshots);
       }

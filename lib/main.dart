@@ -623,7 +623,12 @@ class _VocaFlowAppState extends State<VocaFlowApp> {
     }
 
     final cloudSyncWatch = Stopwatch()..start();
-    final cachedDeadline = Timer(const Duration(seconds: 2), openCachedApp);
+    // Give a fast cloud check a short chance to finish, then let a complete
+    // cache for this exact account open the UI while cloud reconciliation
+    // continues in the background. This changes only perceived startup wait;
+    // it does not mark cloud state verified or weaken the cache/account gate.
+    final cachedDeadline =
+        Timer(const Duration(milliseconds: 500), openCachedApp);
     try {
       _recordStartupDiagnostic('startup_sync_started');
       final operation = coordinator.mergeFromCloud(

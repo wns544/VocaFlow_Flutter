@@ -444,6 +444,14 @@ extension VocaStoreSync on VocaStore {
   }
 
   Future<void> _applyReplicaValues() async {
+    final totalWatch = Stopwatch()..start();
+    final phaseWatch = Stopwatch()..start();
+    final phaseMs = <String, int>{};
+    void finishPhase(String name) {
+      phaseMs[name] = phaseWatch.elapsedMilliseconds;
+      phaseWatch.reset();
+    }
+
     final replica = _replica!;
     final reset = replica.records['reset/all'];
     bool live(String key) =>
@@ -473,6 +481,7 @@ extension VocaStoreSync on VocaStore {
     if (relationsChanged || pronunciationChanged) {
       SyncAuxiliary.revision.value++;
     }
+    finishPhase('auxiliary');
     final order = values['bookOrder'];
     if (order is List) {
       final byId = {for (final b in books) b.id: b};
@@ -507,6 +516,7 @@ extension VocaStoreSync on VocaStore {
         }
       }
     }
+    finishPhase('recordMaterialization');
     final changedBooks = <String>{};
     for (final book in books) {
       var bookChanged = false;
@@ -532,6 +542,7 @@ extension VocaStoreSync on VocaStore {
       }
       if (bookChanged) changedBooks.add(book.id);
     }
+    finishPhase('cardProjection');
     final memberships = <String, dynamic>{};
     final passes = <String, int>{};
     final bases = <String, dynamic>{};
@@ -568,6 +579,7 @@ extension VocaStoreSync on VocaStore {
                 (entry.value as num).toInt();
       }
     }
+    finishPhase('statisticsProjection');
     await _saveDailyStudyStats(
         totals.map((k, v) => MapEntry(k, DailyStudyStats.fromJson(v))));
     await _prefs.setStringList(VocaStore._studyDaysKey, totals.keys.toList());
@@ -581,8 +593,31 @@ extension VocaStoreSync on VocaStore {
     if (changedBooks.isNotEmpty) {
       await _saveBooks(changedBookIds: changedBooks);
     }
+    finishPhase('durableSave');
     replica.acceptView(_syncValues());
     wordSearch.invalidate();
+    final totalMs = totalWatch.elapsedMilliseconds;
+    if (totalMs >= 16 || phaseMs.values.any((value) => value >= 16)) {
+      final cardCount =
+          books.fold<int>(0, (sum, book) => sum + book.words.length);
+      debugPrint('VocaPerf syncProjection total=${totalMs}ms '
+          'phases=$phaseMs books=${books.length} cards=$cardCount '
+          'records=${replica.records.length} '
+          'sessions=${studies.length} events=${events.length} '
+          'logs=${logs.length} changedBooks=${changedBooks.length}');
+      unawaited(cloudChanges.recordDiagnostic('sync_projection_timing', data: {
+        'totalMs': totalMs,
+        ...phaseMs,
+        'bookCount': books.length,
+        'cardCount': cardCount,
+        'recordCount': replica.records.length,
+        'sessionCount': studies.length,
+        'eventCount': events.length,
+        'logCount': logs.length,
+        'changedBookCount': changedBooks.length,
+        'web': kIsWeb,
+      }));
+    }
   }
 
   Future<String> _appendSyncEvent(String day, Map<String, int> delta,

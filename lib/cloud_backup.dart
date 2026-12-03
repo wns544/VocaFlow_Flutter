@@ -26,13 +26,24 @@ Future<List<int>> readVerifiedLearningChunks({
   required int expectedCount,
   required int expectedLength,
   required String revision,
+  void Function(Duration elapsed)? onRead,
+  void Function(Duration elapsed)? onVerify,
 }) async {
-  Future<List<int>> verify(Source source) async => _verifiedLearningChunkBytes(
-        await read(source),
-        expectedCount: expectedCount,
-        expectedLength: expectedLength,
-        revision: revision,
-      );
+  Future<List<int>> verify(Source source) async {
+    final readWatch = Stopwatch()..start();
+    final chunks = await read(source);
+    onRead?.call(readWatch.elapsed);
+    final verifyWatch = Stopwatch()..start();
+    final bytes = _verifiedLearningChunkBytes(
+      chunks,
+      expectedCount: expectedCount,
+      expectedLength: expectedLength,
+      revision: revision,
+    );
+    onVerify?.call(verifyWatch.elapsed);
+    return bytes;
+  }
+
   if (allowCache) {
     try {
       return await verify(Source.cache);
@@ -267,6 +278,10 @@ class CloudBackup {
   final FirebaseAuth auth;
   final FirebaseFirestore firestore;
   final FirebaseStorage storage;
+
+  /// Last successful V2 learning download timings. Contains only stage
+  /// durations and item/byte counts, never study or card contents.
+  Map<String, Object?>? lastLearningDownloadMetrics;
 
   static const _operationTimeout = Duration(seconds: 90);
   // A stalled learning-state stream must not keep the coordinator locked.
@@ -975,6 +990,17 @@ class CloudBackup {
   Future<List<Map<String, dynamic>>> downloadLearningStatesAt(
           [LearningSnapshotHeads? verifiedHeads]) =>
       _runCloudOperation(() async {
+        final totalWatch = Stopwatch()..start();
+        final headsWatch = Stopwatch()..start();
+        var headsMs = 0;
+        var chunkFetchUs = 0;
+        var chunkVerifyUs = 0;
+        var decodeMs = 0;
+        var byteCount = 0;
+        var payloadReadCount = 0;
+        var decodedPayloadCount = 0;
+        var payloadCacheHits = 0;
+        lastLearningDownloadMetrics = null;
         _lastDownloadedLearningUid = null;
         _lastDownloadedLearningRevisions = null;
         final uid = _user.uid;
@@ -983,6 +1009,7 @@ class CloudBackup {
         }
         final heads = verifiedHeads?._snapshot ??
             await _syncV2Ref.get(const GetOptions(source: Source.server));
+        headsMs = headsWatch.elapsedMilliseconds;
         if (heads.docs.isEmpty) return downloadLegacyLearningStates();
         final result = <Map<String, dynamic>>[];
         final revisions = <String, String>{};
@@ -1010,19 +1037,31 @@ class CloudBackup {
               expectedCount: head['chunkCount'] as int,
               expectedLength: head['byteLength'] as int,
               revision: revision,
+              onRead: (elapsed) => chunkFetchUs += elapsed.inMicroseconds,
+              onVerify: (elapsed) => chunkVerifyUs += elapsed.inMicroseconds,
             );
+            payloadReadCount++;
+            byteCount += bytes.length;
+            final decodeWatch = Stopwatch()..start();
             payload = await compute<List<int>, Map<String, dynamic>>(
                 _decodeSyncPayload, bytes);
+            decodeMs += decodeWatch.elapsedMilliseconds;
+            decodedPayloadCount++;
             _syncPayloadCache
                 .removeWhere((old, _) => old.startsWith('$uid/${doc.id}/'));
             _syncPayloadCache[key] = payload;
+          } else {
+            payloadCacheHits++;
           }
           return payload;
         }
+
         // Limit concurrent Firestore reads and payload decoding on phones and
         // browsers with large collections. Preserve the original device order.
         const parallelDownloads = 2;
-        for (var index = 0; index < heads.docs.length; index += parallelDownloads) {
+        for (var index = 0;
+            index < heads.docs.length;
+            index += parallelDownloads) {
           result.addAll(await Future.wait(
             heads.docs.skip(index).take(parallelDownloads).map(downloadDevice),
           ));
@@ -1030,6 +1069,20 @@ class CloudBackup {
         if (_user.uid != uid) throw StateError('동기화 계정이 변경되었습니다.');
         _lastDownloadedLearningUid = uid;
         _lastDownloadedLearningRevisions = revisions;
+        lastLearningDownloadMetrics = {
+          'totalMs': totalWatch.elapsedMilliseconds,
+          'headReadMs': headsMs,
+          'chunkFetchMs': chunkFetchUs / 1000,
+          'chunkVerifyMs': chunkVerifyUs / 1000,
+          'decodeMs': decodeMs,
+          'headCount': heads.docs.length,
+          'payloadCount': result.length,
+          'bytesRead': byteCount,
+          'payloadReadCount': payloadReadCount,
+          'decodedPayloadCount': decodedPayloadCount,
+          'payloadCacheHits': payloadCacheHits,
+          'web': kIsWeb,
+        };
         return result;
       });
 
