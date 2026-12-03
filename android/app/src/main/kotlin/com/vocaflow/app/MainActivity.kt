@@ -269,12 +269,42 @@ class MainActivity : FlutterActivity() {
     // read-back verified before a single cleanup commit. Returning false keeps
     // the source XML in place for recovery rather than risking data loss.
     private fun migrateLegacyLargeValuesNatively(): Boolean {
+        val preferencesFile = File(
+            applicationInfo.dataDir,
+            "shared_prefs/FlutterSharedPreferences.xml",
+        )
+        val scanMarker = File(filesDir, "vocaflow-pref-scan-v1.marker")
+        fun preferencesStamp(): String =
+            "${preferencesFile.length()}:${preferencesFile.lastModified()}"
+
+        fun persistScanMarker(stamp: String): Boolean {
+            val temporary = File(scanMarker.parentFile, scanMarker.name + ".tmp")
+            return try {
+                FileOutputStream(temporary).use { stream ->
+                    stream.write(stamp.toByteArray(Charsets.UTF_8))
+                    stream.fd.sync()
+                }
+                if (scanMarker.exists() && !scanMarker.delete()) return false
+                temporary.renameTo(scanMarker)
+            } catch (error: Exception) {
+                temporary.delete()
+                Log.w(backLogTag, "Could not cache large-store scan", error)
+                false
+            }
+        }
+
+        val beforeScan = preferencesStamp()
+        if (scanMarker.isFile &&
+            runCatching { scanMarker.readText() }.getOrNull() == beforeScan
+        ) {
+            return true
+        }
         val preferences = getSharedPreferences("FlutterSharedPreferences", MODE_PRIVATE)
         val values = preferences.all
         val candidates = values.entries.filter { (storedKey, value) ->
             value is String && isLargeLocalValueKey(storedKey.removePrefix("flutter."))
         }
-        if (candidates.isEmpty()) return true
+        if (candidates.isEmpty()) return persistScanMarker(preferencesStamp())
         val directory = File(filesDir, "large_local_store_v1")
         if (!directory.exists() && !directory.mkdirs()) return false
         val copied = ArrayList<String>()
@@ -298,7 +328,8 @@ class MainActivity : FlutterActivity() {
             }
             val editor = preferences.edit()
             copied.forEach { editor.remove(it) }
-            return editor.commit()
+            if (!editor.commit()) return false
+            return persistScanMarker(preferencesStamp())
         } catch (error: Exception) {
             Log.e(backLogTag, "Native large-store migration retained legacy XML", error)
             return false
