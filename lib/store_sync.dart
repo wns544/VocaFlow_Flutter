@@ -9,6 +9,22 @@ extension VocaStoreSync on VocaStore {
   bool get legacySyncImported =>
       _prefs.getBool('sync.v2.imported.${_activeAccountId ?? 'local'}') == true;
 
+  Future<void> _writeSyncCheckpoint(String uid) async {
+    final state = <String, dynamic>{
+      for (final key in VocaStore._accountScopedKeys)
+        if (!VocaStore.settingsPreferenceKeys.contains(key) &&
+            key != VocaStore._settingsVersionsKey &&
+            _prefs.get(key) != null)
+          key: _prefs.get(key),
+      VocaStore._booksKey: await _encodeBooksForStorage(),
+    };
+    await writeLargeLocalValue(
+      _prefs,
+      'sync.v2.checkpoint.$uid',
+      await compute(_encodeAccountSnapshot, {'account': uid, 'state': state}),
+    );
+  }
+
   Future<void> _restoreSyncCheckpoint(String uid) async {
     final saved = await readLargeLocalValue(_prefs, 'sync.v2.checkpoint.$uid');
     if (saved == null) return;
@@ -185,7 +201,7 @@ extension VocaStoreSync on VocaStore {
     };
   }
 
-  Future<void> _captureSyncReplica({bool persist = false}) {
+  Future<void> _captureSyncReplica() {
     if (_applyingReplica) return Future<void>.value();
     final task = _syncWork.then((_) async {
       final replica = _replica;
@@ -206,55 +222,24 @@ extension VocaStoreSync on VocaStore {
           'changed': changed,
         }));
       }
-      // Account switching must recover the just-finished local action even
-      // before the next cloud upload.  Keep this compact local checkpoint
-      // current, while reserving the larger replica JSON write for a flush.
-      if (_activeAccountId != null) {
-        final encodedBooks = await _encodeBooksForStorage();
-        await _saveAccountState(_activeAccountId!, encodedBooks: encodedBooks);
-        await _writeSyncCheckpoint(encodedBooks: encodedBooks);
-      }
-      if (persist) {
-        final key = kIsWeb
-            ? '$_syncReplicaKey.${_activeAccountId ?? 'local'}'
-            : _syncReplicaKey;
-        await writeLargeLocalValue(
-          _prefs,
-          key,
-          jsonEncode(replica.toJson()),
-        );
-      }
     });
     _syncWork = task.catchError((Object _) {});
     return task;
   }
 
-  Future<void> _writeSyncCheckpoint({String? encodedBooks}) async {
-    final data = <String, dynamic>{
-      for (final key in VocaStore._accountScopedKeys)
-        if (!VocaStore.settingsPreferenceKeys.contains(key) &&
-            key != VocaStore._settingsVersionsKey &&
-            _prefs.get(key) != null)
-          key: _prefs.get(key),
-      VocaStore._booksKey: encodedBooks ?? await _encodeBooksForStorage(),
-    };
-    final account = _activeAccountId;
-    if (account == null) return;
-    await writeLargeLocalValue(
-      _prefs,
-      'sync.v2.checkpoint.$account',
-      await compute(_encodeAccountSnapshot, {
-        'account': account,
-        'state': data,
-      }),
-    );
-  }
-
   Future<Map<String, dynamic>> syncV2Snapshot() => runLocalMutation(() async {
-        await _flushPendingStudyBookWritesLocked();
-        await _captureSyncReplica(persist: true);
-        return jsonDecode(jsonEncode(_replica!.toJson()))
-            as Map<String, dynamic>;
+        // Per-card status deltas and the active-study snapshot are already
+        // durable before this point. Do not flush the full book file or make
+        // an account recovery copy on the network path; the upload captures
+        // the current in-memory card states, and the deltas restore them after
+        // a crash until the ordinary 20-card/30-second book flush.
+        await _captureSyncReplica();
+        final key = kIsWeb
+            ? '$_syncReplicaKey.${_activeAccountId ?? 'local'}'
+            : _syncReplicaKey;
+        final encoded = jsonEncode(_replica!.toJson());
+        await writeLargeLocalValue(_prefs, key, encoded);
+        return jsonDecode(encoded) as Map<String, dynamic>;
       });
 
   /// The legacy merge is used only once, before any version-2 remote merge.
@@ -317,9 +302,11 @@ extension VocaStoreSync on VocaStore {
         };
         // Widget tests run with a fake async clock that cannot await a real
         // isolate. Production native builds keep this costly merge off the UI.
-        final merged = kIsWeb || kDebugMode
-            ? SyncReplica.mergeEnvelopes(mergeInput)
-            : await compute(SyncReplica.mergeEnvelopes, mergeInput);
+        final merged = kIsWeb
+            ? await SyncReplica.mergeEnvelopesResponsive(mergeInput)
+            : kDebugMode
+                ? SyncReplica.mergeEnvelopes(mergeInput)
+                : await compute(SyncReplica.mergeEnvelopes, mergeInput);
         _replica = SyncReplica.fromJson(merged);
         final mergeMs = mergeTime.elapsedMilliseconds;
         final valueApplyTime = Stopwatch()..start();
@@ -345,12 +332,10 @@ extension VocaStoreSync on VocaStore {
           key,
           jsonEncode(_replica!.toJson()),
         );
-        if (_activeAccountId != null) {
-          final encodedBooks = await _encodeBooksForStorage();
-          await _saveAccountState(_activeAccountId!,
-              encodedBooks: encodedBooks);
-          await _writeSyncCheckpoint(encodedBooks: encodedBooks);
-        }
+        // The merged values and replica have been written to their live
+        // durable keys. The complete account snapshot is refreshed when the
+        // account is switched, so don't serialize the entire library again
+        // in the middle of a cloud merge.
       } finally {
         _applyingReplica = false;
       }
@@ -479,17 +464,34 @@ extension VocaStoreSync on VocaStore {
         }
       }
     }
+    final changedBooks = <String>{};
     for (final book in books) {
-      if (values['bookFavorite/${book.id}'] is bool)
-        book.isFavorite = values['bookFavorite/${book.id}'];
+      var bookChanged = false;
+      final bookFavorite = values['bookFavorite/${book.id}'];
+      if (bookFavorite is bool && book.isFavorite != bookFavorite) {
+        book.isFavorite = bookFavorite;
+        bookChanged = true;
+      }
       for (final word in book.words) {
         final raw = wordRecords['word/${book.id}/${word.id}']?['value'];
-        if (raw is Map)
+        final before = _wordStatePatch(word);
+        if (raw is Map) {
           _applyWordState(word, raw);
-        else if (reset != null) _applyWordState(word, {});
+        } else if (reset != null) {
+          _applyWordState(word, {});
+        }
+        final after = _wordStatePatch(word);
+        if (before.length != after.length ||
+            before.entries.any((entry) => after[entry.key] != entry.value)) {
+          bookChanged = true;
+        }
         final favorite = values['favorite/${book.id}/${word.id}'];
-        if (favorite is bool) word.isFavorite = favorite;
+        if (favorite is bool && word.isFavorite != favorite) {
+          word.isFavorite = favorite;
+          bookChanged = true;
+        }
       }
+      if (bookChanged) changedBooks.add(book.id);
     }
     final memberships = <String, dynamic>{};
     final passes = <String, int>{};
@@ -537,7 +539,9 @@ extension VocaStoreSync on VocaStore {
         if (entry.key.startsWith('reset/') && entry.value is String)
           entry.key.substring(6): DateTime.parse(entry.value),
     });
-    await _saveBooks();
+    if (changedBooks.isNotEmpty) {
+      await _saveBooks(changedBookIds: changedBooks);
+    }
     replica.acceptView(_syncValues());
     wordSearch.invalidate();
   }

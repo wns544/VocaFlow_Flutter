@@ -133,8 +133,8 @@ class AutoBackupCoordinator with WidgetsBindingObserver {
     CloudBackup? cloud,
     Connectivity? connectivity,
     DateTime Function()? now,
-    this.idleDelay = const Duration(seconds: 15),
-    this.minimumInterval = const Duration(seconds: 15),
+    this.idleDelay = const Duration(seconds: 5),
+    this.minimumInterval = const Duration(seconds: 10),
     this.cardFeedbackDelay = const Duration(seconds: 5),
   })  : cloud = cloud ?? CloudBackup(),
         connectivity = connectivity ?? Connectivity(),
@@ -152,6 +152,7 @@ class AutoBackupCoordinator with WidgetsBindingObserver {
 
   Timer? _timer;
   Timer? _remoteRetryTimer;
+  int _remoteRetryCount = 0;
   int? _scheduledGeneration;
   bool _scheduledIsRetry = false;
   int? _failedGeneration;
@@ -493,6 +494,8 @@ class AutoBackupCoordinator with WidgetsBindingObserver {
 
   Future<void> _drainRemoteChanges() async {
     if (_drainingRemote || _syncing || !_foreground) return;
+    _remoteRetryTimer?.cancel();
+    _remoteRetryTimer = null;
     _drainingRemote = true;
     try {
       while (_foreground && !_syncing) {
@@ -557,12 +560,24 @@ class AutoBackupCoordinator with WidgetsBindingObserver {
       }
     } finally {
       _drainingRemote = false;
+      if (!_hasRemotePending) _remoteRetryCount = 0;
     }
   }
 
   void _scheduleRemoteRetry() {
+    if (_retryBudgetExhausted) return;
+    const delays = [
+      Duration(seconds: 5),
+      Duration(seconds: 15),
+      Duration(seconds: 30),
+      Duration(seconds: 60),
+      Duration(minutes: 5),
+      Duration(minutes: 15),
+    ];
+    final delay = delays[_remoteRetryCount.clamp(0, delays.length - 1).toInt()];
+    _remoteRetryCount++;
     _remoteRetryTimer?.cancel();
-    _remoteRetryTimer = Timer(const Duration(minutes: 1), () {
+    _remoteRetryTimer = Timer(delay, () {
       _remoteRetryTimer = null;
       unawaited(_drainRemoteChanges());
     });
@@ -590,6 +605,8 @@ class AutoBackupCoordinator with WidgetsBindingObserver {
       if (results.any((result) => result != ConnectivityResult.none)) {
         _requestCardDrain(resetFailure: true);
         requestImmediateBackup(ignoreMinimumInterval: true);
+        _remoteRetryCount = 0;
+        unawaited(_drainRemoteChanges());
       }
     });
     store.onSessionCompleted = requestImmediateBackup;
@@ -610,6 +627,7 @@ class AutoBackupCoordinator with WidgetsBindingObserver {
       _cancelScheduledUpload();
       _remoteRetryTimer?.cancel();
       _remoteRetryTimer = null;
+      _remoteRetryCount = 0;
       _pendingLearningSignal = null;
       _pendingBookSignal = null;
       _pendingCardBookSignal = null;
@@ -1042,9 +1060,8 @@ class AutoBackupCoordinator with WidgetsBindingObserver {
               enabled &&
               initialized &&
               store.hasDurableLearningCache
-          ? _readLearningHeads()
-              .then<LearningSnapshotHeads?>((heads) => heads,
-                  onError: (Object _, StackTrace __) => null)
+          ? _readLearningHeads().then<LearningSnapshotHeads?>((heads) => heads,
+              onError: (Object _, StackTrace __) => null)
           : null;
       Future<void> releaseCachedStartup() async {
         if (learningHeads == null || onCachedLearningVerified == null) return;
@@ -1068,6 +1085,7 @@ class AutoBackupCoordinator with WidgetsBindingObserver {
           }
         }
       }
+
       final cachedStartup = releaseCachedStartup().catchError(
         (Object error, StackTrace stackTrace) =>
             _recordFailure(error, '저장된 학습 기록 열기', stackTrace: stackTrace),
@@ -1226,7 +1244,7 @@ class AutoBackupCoordinator with WidgetsBindingObserver {
     if (store.cloudChanges.learningStateDirty) {
       _firstLearningPendingAt ??= _now();
       final deadline = _firstLearningPendingAt!
-          .add(const Duration(seconds: 30))
+          .add(const Duration(seconds: 15))
           .difference(_now());
       if (!isRetry && delay > deadline) delay = deadline;
     } else {
@@ -1244,7 +1262,7 @@ class AutoBackupCoordinator with WidgetsBindingObserver {
         store.cloudChanges.learningStateDirty &&
         _firstLearningPendingAt != null) {
       final remaining = _firstLearningPendingAt!
-          .add(const Duration(seconds: 30))
+          .add(const Duration(seconds: 15))
           .difference(_now());
       if (delay > remaining)
         delay = remaining.isNegative ? Duration.zero : remaining;
@@ -2180,9 +2198,12 @@ class AutoBackupCoordinator with WidgetsBindingObserver {
       'failureCountBefore': _failureCount,
     });
     const delays = [
-      Duration(minutes: 1),
+      Duration(seconds: 5),
+      Duration(seconds: 15),
+      Duration(seconds: 30),
+      Duration(seconds: 60),
       Duration(minutes: 5),
-      Duration(minutes: 30),
+      Duration(minutes: 15),
     ];
     _failureCount++;
     final retryable = store.cloudChanges.learningStateDirty ||
@@ -2191,24 +2212,45 @@ class AutoBackupCoordinator with WidgetsBindingObserver {
         store.cloudChanges.archiveContentDirty ||
         (store.cloudChanges.managedBookContentDirty &&
             error is! ManagedBookConflictException);
-    if (_failureCount <= delays.length && accountBookSyncEnabled && retryable) {
+    final permanentFailure = _isPermanentSyncFailure(error);
+    final delay =
+        delays[(_failureCount - 1).clamp(0, delays.length - 1).toInt()];
+    if (!permanentFailure && accountBookSyncEnabled && retryable) {
       _schedule(
-        delays[_failureCount - 1],
-        reason: '자동 재시도 $_failureCount/${delays.length}',
+        delay,
+        reason: '자동 재시도 $_failureCount · ${delay.inSeconds}초 대기',
         isRetry: true,
       );
       return;
     }
     _retryBudgetExhausted = true;
     await store.cloudChanges.recordLog(
-      '$reason · 자동 재시도 한도 도달 · 새 학습 변경 또는 수동 전송 대기',
+      '$reason · 자동 재시도 중지 · 계정/권한/쿼터 문제 확인 필요',
     );
     await store.cloudChanges.recordDiagnostic('sync_retry_paused', data: {
       'reason': reason,
       'generation': generation,
       'failureCount': _failureCount,
+      'permanentFailure': permanentFailure,
       'retryBudgetExhausted': _retryBudgetExhausted,
     });
+  }
+
+  bool _isPermanentSyncFailure(Object error) {
+    if (error is ManagedBookConflictException ||
+        error is CloudQuotaExceededException) {
+      return true;
+    }
+    if (error is FirebaseException) {
+      return const {
+        'permission-denied',
+        'unauthenticated',
+        'invalid-argument',
+        'failed-precondition',
+      }.contains(error.code);
+    }
+    return error is StateError &&
+        error.message.contains('선택한 네트워크에 연결되어 있지 않습니다');
   }
 
   void _cancelScheduledUpload() {

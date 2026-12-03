@@ -36,6 +36,54 @@ class SyncReplica {
     return replica.toJson();
   }
 
+  /// Web version of [mergeEnvelopes] that yields between record batches so
+  /// merging a large history does not freeze card input or progress spinners.
+  static Future<Map<String, dynamic>> mergeEnvelopesResponsive(
+      Map<String, dynamic> input) async {
+    final replica =
+        SyncReplica.fromJson(Map<String, dynamic>.from(input['local'] as Map));
+    final remote = input['remote'] as List;
+    var processed = 0;
+    for (final raw in remote) {
+      final envelope = Map<String, dynamic>.from(raw as Map);
+      if (envelope['schema'] != 2 || envelope['records'] is! Map) {
+        throw const FormatException('Unsupported sync snapshot');
+      }
+      final rawRecovery = envelope['recovery'];
+      if (rawRecovery is Map) {
+        for (final entry in rawRecovery.entries) {
+          if (entry.value is Map) {
+            replica.recovery[entry.key.toString()] =
+                Map<String, dynamic>.from(entry.value);
+            final archivedClock = (entry.value['clock'] as num?)?.toInt() ?? 0;
+            if (archivedClock > replica.clock) replica.clock = archivedClock;
+          }
+          if (++processed % 128 == 0) {
+            await Future<void>.delayed(Duration.zero);
+          }
+        }
+      }
+      for (final entry in (envelope['records'] as Map).entries) {
+        replica._mergeRecord(entry.key.toString(), entry.value as Map);
+        if (++processed % 128 == 0) {
+          await Future<void>.delayed(Duration.zero);
+        }
+      }
+    }
+    if (remote.isNotEmpty) {
+      for (final key in <String>{
+        ...replica.records.keys.where((key) => key.startsWith('session/')),
+        for (final key in replica.recovery.keys)
+          if (key.startsWith('session/') && key.contains('@'))
+            key.substring(0, key.lastIndexOf('@', key.lastIndexOf('@') - 1)),
+      }) {
+        replica._resolveSession(key);
+        await Future<void>.delayed(Duration.zero);
+      }
+    }
+    return replica.toJson();
+  }
+
   final String deviceId;
   int clock = 0;
   final Map<String, Map<String, dynamic>> records = {};
@@ -340,36 +388,37 @@ class SyncReplica {
       }
     }
     for (final entry in (envelope['records'] as Map).entries) {
-      final incoming = Map<String, dynamic>.from(entry.value as Map);
-      final stamp = (incoming['clock'] as num).toInt();
-      if (stamp > clock) clock = stamp;
-      final key = entry.key.toString();
-      final local = records[key];
-      if (key.startsWith('session/')) {
-        if (local != null) _archive(key, local);
-        _archive(key, incoming);
-        continue;
-      }
-      // Legacy daily totals overlap between devices: merge maxima only at the
-      // zero-clock baseline. New events have unique IDs and are added once.
-      if (local != null &&
-          stamp == 0 &&
-          local['clock'] == 0 &&
-          key.startsWith('dailyBase/')) {
-        final counts = Map<String, dynamic>.from(local['value'] as Map? ?? {});
-        for (final count in (incoming['value'] as Map? ?? {}).entries) {
-          if ((count.value as num) > ((counts[count.key] as num?) ?? 0))
-            counts[count.key.toString()] = count.value;
-        }
-        records[key] = {...local, 'value': counts};
-        continue;
-      }
-      final order = local == null ? 1 : compare(incoming, local);
-      if (local == null || order > 0) {
-        records[key] = incoming;
-      }
+      _mergeRecord(entry.key.toString(), entry.value as Map);
     }
     if (resolveSessions) _resolveSessions();
+  }
+
+  void _mergeRecord(String key, Map rawIncoming) {
+    final incoming = Map<String, dynamic>.from(rawIncoming);
+    final stamp = (incoming['clock'] as num).toInt();
+    if (stamp > clock) clock = stamp;
+    final local = records[key];
+    if (key.startsWith('session/')) {
+      if (local != null) _archive(key, local);
+      _archive(key, incoming);
+      return;
+    }
+    // Legacy daily totals overlap between devices: merge maxima only at the
+    // zero-clock baseline. New events have unique IDs and are added once.
+    if (local != null &&
+        stamp == 0 &&
+        local['clock'] == 0 &&
+        key.startsWith('dailyBase/')) {
+      final counts = Map<String, dynamic>.from(local['value'] as Map? ?? {});
+      for (final count in (incoming['value'] as Map? ?? {}).entries) {
+        if ((count.value as num) > ((counts[count.key] as num?) ?? 0))
+          counts[count.key.toString()] = count.value;
+      }
+      records[key] = {...local, 'value': counts};
+      return;
+    }
+    final order = local == null ? 1 : compare(incoming, local);
+    if (local == null || order > 0) records[key] = incoming;
   }
 
   void _resolveSessions() {

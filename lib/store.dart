@@ -26,6 +26,22 @@ List<String> _encodeBookSegments(List<WordBook> books) =>
     books.map((book) => jsonEncode(book.toJson())).toList();
 String _encodeSingleBook(WordBook book) => jsonEncode(book.toJson());
 
+Future<List<String>> _encodeBookSegmentsYielding(List<WordBook> books) async {
+  final segments = <String>[];
+  for (var index = 0; index < books.length; index++) {
+    segments.add(_encodeSingleBook(books[index]));
+    // Give Flutter Web a frame between books. A long synchronous loop here
+    // freezes both card input and the startup/cloud progress indicator.
+    if (index + 1 < books.length) await Future<void>.delayed(Duration.zero);
+  }
+  return segments;
+}
+
+Future<String> _encodeSingleBookYielding(WordBook book) async {
+  await Future<void>.delayed(Duration.zero);
+  return _encodeSingleBook(book);
+}
+
 class ActiveStudy {
   const ActiveStudy({
     required this.queueIds,
@@ -2033,6 +2049,10 @@ class VocaStore {
     _overlayPendingStructureOperations();
     await _recoverLocalDecision();
     await _loadSyncReplica();
+    // Keep the full-copy fallback current only on an account transition.
+    // Normal card sync already persists each changed state in the live keys;
+    // refreshing this whole-library backup on every sync caused long stalls.
+    if (!keepLiveCache) await _writeSyncCheckpoint(uid);
     await wordRelations.reload();
     wordSearch.invalidate();
   }
@@ -2242,7 +2262,8 @@ class VocaStore {
         ], notify: false);
         for (final operation in operations) {
           final book = books.firstWhere((book) => book.id == operation.bookId);
-          final word = book.words.firstWhere((word) => word.id == operation.wordId);
+          final word =
+              book.words.firstWhere((word) => word.id == operation.wordId);
           _overlayPendingCardFields(word, book.id);
         }
         await _saveBooks();
@@ -3640,22 +3661,30 @@ class VocaStore {
   String _encodeBooks() =>
       jsonEncode(books.map((book) => book.toJson()).toList());
 
-  Future<String> _encodeBooksForStorage() {
+  Future<String> _encodeBooksForStorage() async {
     final wordCount =
         books.fold<int>(0, (count, book) => count + book.words.length);
-    return kIsWeb || wordCount < 500
-        ? Future.value(_encodeBooks())
-        : compute(_encodeBookSnapshot, List<WordBook>.of(books));
+    if (kIsWeb) {
+      final segments = await _encodeBookSegmentsYielding(books);
+      return '[${segments.join(',')}]';
+    }
+    if (wordCount < 500) return _encodeBooks();
+    return compute(_encodeBookSnapshot, List<WordBook>.of(books));
   }
 
-  Future<void> _saveBooks({String? changedBookId}) async {
+  Future<void> _saveBooks(
+      {String? changedBookId, Set<String>? changedBookIds}) async {
     // Every learning decision still waits for this durable write. Encode the
     // full snapshot off the UI isolate on native devices so a large book does
     // not stall swipes or make a subsequent tap appear unresponsive.
     final saveTime = Stopwatch()..start();
     final ids = books.map((book) => book.id).toList();
-    final canReuse = changedBookId != null &&
-        ids.contains(changedBookId) &&
+    final changedIds = <String>{
+      if (changedBookId != null) changedBookId,
+      ...?changedBookIds,
+    };
+    final canReuse = changedIds.isNotEmpty &&
+        changedIds.every(ids.contains) &&
         _bookSegmentIds != null &&
         _bookSegments != null &&
         ids.length == _bookSegmentIds!.length &&
@@ -3665,14 +3694,14 @@ class VocaStore {
             .every((entry) => entry.value == _bookSegmentIds![entry.key]);
     final segments = canReuse
         ? List<String>.of(_bookSegments!)
-        : kIsWeb || books.length < 2
-            ? _encodeBookSegments(books)
+        : kIsWeb
+            ? await _encodeBookSegmentsYielding(books)
             : await compute(_encodeBookSegments, List<WordBook>.of(books));
     if (canReuse) {
-      final index = ids.indexOf(changedBookId);
-      if (index >= 0) {
+      for (var index = 0; index < ids.length; index++) {
+        if (!changedIds.contains(ids[index])) continue;
         segments[index] = kIsWeb
-            ? _encodeSingleBook(books[index])
+            ? await _encodeSingleBookYielding(books[index])
             : await compute(_encodeSingleBook, books[index]);
       }
     }
