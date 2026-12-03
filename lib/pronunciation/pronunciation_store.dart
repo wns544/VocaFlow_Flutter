@@ -73,6 +73,8 @@ class PronunciationSelectionStore extends ChangeNotifier {
   static const transferSchemaVersion = 1;
   final Map<String, PronunciationSelection> _selections = {};
   SharedPreferences? _prefs;
+  String? _loadedSnapshot;
+  bool _hasLoadedSnapshot = false;
 
   Future<void> load() async {
     _prefs = await SharedPreferences.getInstance();
@@ -80,8 +82,11 @@ class PronunciationSelectionStore extends ChangeNotifier {
   }
 
   void _reload() {
-    _selections.clear();
     final raw = _prefs!.getString(_storageKey);
+    if (_hasLoadedSnapshot && raw == _loadedSnapshot) return;
+    _hasLoadedSnapshot = true;
+    _loadedSnapshot = raw;
+    _selections.clear();
     if (raw == null) return;
     try {
       final items = jsonDecode(raw) as List<dynamic>;
@@ -166,8 +171,11 @@ class PronunciationSelectionStore extends ChangeNotifier {
 
   Future<void> _save() async {
     final prefs = _prefs ??= await SharedPreferences.getInstance();
-    await prefs.setString(_storageKey,
-        jsonEncode(_selections.values.map((e) => e.toJson()).toList()));
+    final encoded =
+        jsonEncode(_selections.values.map((e) => e.toJson()).toList());
+    await prefs.setString(_storageKey, encoded);
+    _loadedSnapshot = encoded;
+    _hasLoadedSnapshot = true;
     await SyncAuxiliary.commit();
   }
 }

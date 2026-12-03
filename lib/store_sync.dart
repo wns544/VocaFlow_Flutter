@@ -414,22 +414,30 @@ extension VocaStoreSync on VocaStore {
     bool live(String key) =>
         reset == null || SyncReplica.compare(replica.records[key]!, reset) >= 0;
     final values = replica.values;
-    await _prefs.setString(
-        'wordRelations.v1',
-        jsonEncode([
-          for (final entry in values.entries)
-            if (entry.key.startsWith('relation/') && entry.value != null)
-              entry.value,
-        ]));
-    await _prefs.setString(
-        'pronunciationSelections.v1',
-        jsonEncode([
-          for (final entry in values.entries)
-            if (entry.key.startsWith('pronunciation/') && entry.value != null)
-              entry.value,
-        ]));
-    await wordRelations.reload();
-    SyncAuxiliary.revision.value++;
+    final relationJson = jsonEncode([
+      for (final entry in values.entries)
+        if (entry.key.startsWith('relation/') && entry.value != null)
+          entry.value,
+    ]);
+    final pronunciationJson = jsonEncode([
+      for (final entry in values.entries)
+        if (entry.key.startsWith('pronunciation/') && entry.value != null)
+          entry.value,
+    ]);
+    final relationsChanged =
+        _prefs.getString('wordRelations.v1') != relationJson;
+    final pronunciationChanged =
+        _prefs.getString('pronunciationSelections.v1') != pronunciationJson;
+    if (relationsChanged) {
+      await _prefs.setString('wordRelations.v1', relationJson);
+      await wordRelations.reload();
+    }
+    if (pronunciationChanged) {
+      await _prefs.setString('pronunciationSelections.v1', pronunciationJson);
+    }
+    if (relationsChanged || pronunciationChanged) {
+      SyncAuxiliary.revision.value++;
+    }
     final order = values['bookOrder'];
     if (order is List) {
       final byId = {for (final b in books) b.id: b};
