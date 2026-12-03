@@ -4,7 +4,8 @@
  * writes local storage or changes study state.
  */
 self.onmessage = async (event) => {
-  const { chunks, expectedCount, expectedLength, revision } = event.data || {};
+  const { requestId, chunks, expectedCount, expectedLength, revision } =
+    event.data || {};
   try {
     const verifyStarted = performance.now();
     if (!Array.isArray(chunks) || chunks.length !== expectedCount) {
@@ -44,6 +45,7 @@ self.onmessage = async (event) => {
     );
     const decodeMs = performance.now() - decodeStarted;
     self.postMessage({
+      requestId,
       ok: true,
       payload,
       bytesRead: offset,
@@ -52,6 +54,7 @@ self.onmessage = async (event) => {
     });
   } catch (error) {
     self.postMessage({
+      requestId,
       ok: false,
       error: error instanceof Error ? error.message : String(error),
     });

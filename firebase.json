@@ -64,6 +64,15 @@
         ]
       },
       {
+        "source": "/learning_payload_worker.js",
+        "headers": [
+          {
+            "key": "Cache-Control",
+            "value": "no-cache, must-revalidate"
+          }
+        ]
+      },
+      {
         "source": "/assets/fonts/**",
         "headers": [
           {
