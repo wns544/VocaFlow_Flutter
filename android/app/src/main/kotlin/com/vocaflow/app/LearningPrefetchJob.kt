@@ -134,7 +134,12 @@ class LearningPrefetchJob : JobService() {
 
         fun activityStarted(context: Context) {
             activityVisible = true
-            context.getSystemService(JobScheduler::class.java).cancel(AFTER_LEAVING)
+            // Foreground startup performs its own authoritative server reads.
+            // Stop background cache warming so it cannot compete with study
+            // startup or keep doing network work while the learner is active.
+            val scheduler = context.getSystemService(JobScheduler::class.java)
+            scheduler.cancel(PERIODIC)
+            scheduler.cancel(AFTER_LEAVING)
         }
 
         fun activityStopped(context: Context) {
