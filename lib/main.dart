@@ -5488,7 +5488,17 @@ class _KanjiDetailSheetState extends State<_KanjiDetailSheet> {
                               onPressed: _canMoveToPreviousKanji
                                   ? () => _moveKanji(-1)
                                   : null,
-                              icon: const Icon(Icons.chevron_left_rounded),
+                              icon: Text(
+                                '‹',
+                                style: TextStyle(
+                                  color: _canMoveToPreviousKanji
+                                      ? const Color(0xFF6E6E73)
+                                      : const Color(0xFFE4E4E7),
+                                  fontSize: 18,
+                                  fontWeight: FontWeight.w700,
+                                  height: 1,
+                                ),
+                              ),
                             ),
                             Text(
                               _character,
@@ -5516,7 +5526,17 @@ class _KanjiDetailSheetState extends State<_KanjiDetailSheet> {
                               onPressed: _canMoveToNextKanji
                                   ? () => _moveKanji(1)
                                   : null,
-                              icon: const Icon(Icons.chevron_right_rounded),
+                              icon: Text(
+                                '›',
+                                style: TextStyle(
+                                  color: _canMoveToNextKanji
+                                      ? const Color(0xFF6E6E73)
+                                      : const Color(0xFFE4E4E7),
+                                  fontSize: 18,
+                                  fontWeight: FontWeight.w700,
+                                  height: 1,
+                                ),
+                              ),
                             ),
                           ],
                         ),
