@@ -9,6 +9,7 @@ import 'package:flutter/foundation.dart';
 import 'cloud_change_tracker.dart';
 import 'card_sync.dart';
 import 'book_restore_archive.dart';
+import 'learning_payload_decoder.dart';
 import 'models.dart';
 import 'store.dart';
 part 'cloud_card_structure.dart';
@@ -19,6 +20,14 @@ Uint8List _encodeSyncPayload(Map<String, dynamic> payload) =>
 Map<String, dynamic> _decodeSyncPayload(List<int> bytes) =>
     Map<String, dynamic>.from(jsonDecode(utf8.decode(bytes)));
 
+List<int> _verifySyncChunkMessage(Map<String, dynamic> input) =>
+    _verifiedLearningChunkBytes(
+      (input['chunks'] as List).cast<Map<String, dynamic>>(),
+      expectedCount: input['expectedCount'] as int,
+      expectedLength: input['expectedLength'] as int,
+      revision: input['revision'] as String,
+    );
+
 @visibleForTesting
 Future<List<int>> readVerifiedLearningChunks({
   required bool allowCache,
@@ -26,6 +35,8 @@ Future<List<int>> readVerifiedLearningChunks({
   required int expectedCount,
   required int expectedLength,
   required String revision,
+  Future<List<int>> Function(Iterable<Map<String, dynamic>> chunks)?
+      verifyInBackground,
   void Function(Duration elapsed)? onRead,
   void Function(Duration elapsed)? onVerify,
 }) async {
@@ -34,12 +45,14 @@ Future<List<int>> readVerifiedLearningChunks({
     final chunks = await read(source);
     onRead?.call(readWatch.elapsed);
     final verifyWatch = Stopwatch()..start();
-    final bytes = _verifiedLearningChunkBytes(
-      chunks,
-      expectedCount: expectedCount,
-      expectedLength: expectedLength,
-      revision: revision,
-    );
+    final bytes = verifyInBackground == null
+        ? _verifiedLearningChunkBytes(
+            chunks,
+            expectedCount: expectedCount,
+            expectedLength: expectedLength,
+            revision: revision,
+          )
+        : await verifyInBackground(chunks);
     onVerify?.call(verifyWatch.elapsed);
     return bytes;
   }
@@ -995,11 +1008,13 @@ class CloudBackup {
         var headsMs = 0;
         var chunkFetchUs = 0;
         var chunkVerifyUs = 0;
-        var decodeMs = 0;
+        var workerRoundTripUs = 0;
+        var decodeMs = 0.0;
         var byteCount = 0;
         var payloadReadCount = 0;
         var decodedPayloadCount = 0;
         var payloadCacheHits = 0;
+        var webWorkerFallback = false;
         lastLearningDownloadMetrics = null;
         _lastDownloadedLearningUid = null;
         _lastDownloadedLearningRevisions = null;
@@ -1025,27 +1040,85 @@ class CloudBackup {
                 .collection('versions')
                 .doc(revision)
                 .collection('chunks');
-            // Android may have warmed these immutable chunks. The revision
-            // above came from the server, and the bytes must match its hash.
-            final bytes = await readVerifiedLearningChunks(
-              allowCache:
-                  !kIsWeb && defaultTargetPlatform == TargetPlatform.android,
-              read: (source) async {
-                final data = await chunks.get(GetOptions(source: source));
-                return data.docs.map((chunk) => chunk.data());
-              },
-              expectedCount: head['chunkCount'] as int,
-              expectedLength: head['byteLength'] as int,
-              revision: revision,
-              onRead: (elapsed) => chunkFetchUs += elapsed.inMicroseconds,
-              onVerify: (elapsed) => chunkVerifyUs += elapsed.inMicroseconds,
-            );
-            payloadReadCount++;
-            byteCount += bytes.length;
-            final decodeWatch = Stopwatch()..start();
-            payload = await compute<List<int>, Map<String, dynamic>>(
-                _decodeSyncPayload, bytes);
-            decodeMs += decodeWatch.elapsedMilliseconds;
+            final expectedCount = head['chunkCount'] as int;
+            final expectedLength = head['byteLength'] as int;
+            if (kIsWeb) {
+              final fetchWatch = Stopwatch()..start();
+              final snapshot = await chunks.get(
+                const GetOptions(source: Source.server),
+              );
+              chunkFetchUs += fetchWatch.elapsedMicroseconds;
+              final rows = snapshot.docs.map((chunk) => chunk.data()).toList();
+              payloadReadCount++;
+              final workerWatch = Stopwatch()..start();
+              try {
+                final workerResult =
+                    await decodeVerifiedLearningPayloadInWorker(
+                  chunks: rows,
+                  expectedCount: expectedCount,
+                  expectedLength: expectedLength,
+                  revision: revision,
+                );
+                payload =
+                    Map<String, dynamic>.from(workerResult['payload'] as Map);
+                byteCount += (workerResult['bytesRead'] as num).toInt();
+                chunkVerifyUs +=
+                    ((workerResult['verifyMs'] as num) * 1000).round();
+                decodeMs += (workerResult['decodeMs'] as num).toDouble();
+                workerRoundTripUs += workerWatch.elapsedMicroseconds;
+              } catch (workerError) {
+                workerRoundTripUs += workerWatch.elapsedMicroseconds;
+                // A CSP/browser policy may reject workers. Keep the original
+                // integrity checks and parsing path as a compatibility
+                // fallback, and make that fallback visible in diagnostics.
+                webWorkerFallback = true;
+                debugPrint('VocaPerf webPayloadWorkerFallback '
+                    'error=${workerError.runtimeType}');
+                final verifyWatch = Stopwatch()..start();
+                final bytes = _verifiedLearningChunkBytes(
+                  rows,
+                  expectedCount: expectedCount,
+                  expectedLength: expectedLength,
+                  revision: revision,
+                );
+                chunkVerifyUs += verifyWatch.elapsedMicroseconds;
+                byteCount += bytes.length;
+                final decodeWatch = Stopwatch()..start();
+                payload = _decodeSyncPayload(bytes);
+                decodeMs += decodeWatch.elapsedMilliseconds.toDouble();
+              }
+            } else {
+              // Android may have warmed these immutable chunks. Run base64
+              // decoding and hashing off the UI isolate; reject a bad cache
+              // response and retry the verified server copy as before.
+              final bytes = await readVerifiedLearningChunks(
+                allowCache: defaultTargetPlatform == TargetPlatform.android,
+                read: (source) async {
+                  final data = await chunks.get(GetOptions(source: source));
+                  return data.docs.map((chunk) => chunk.data());
+                },
+                expectedCount: expectedCount,
+                expectedLength: expectedLength,
+                revision: revision,
+                verifyInBackground: (rows) => compute(
+                  _verifySyncChunkMessage,
+                  {
+                    'chunks': rows.toList(),
+                    'expectedCount': expectedCount,
+                    'expectedLength': expectedLength,
+                    'revision': revision,
+                  },
+                ),
+                onRead: (elapsed) => chunkFetchUs += elapsed.inMicroseconds,
+                onVerify: (elapsed) => chunkVerifyUs += elapsed.inMicroseconds,
+              );
+              payloadReadCount++;
+              byteCount += bytes.length;
+              final decodeWatch = Stopwatch()..start();
+              payload = await compute<List<int>, Map<String, dynamic>>(
+                  _decodeSyncPayload, bytes);
+              decodeMs += decodeWatch.elapsedMilliseconds.toDouble();
+            }
             decodedPayloadCount++;
             _syncPayloadCache
                 .removeWhere((old, _) => old.startsWith('$uid/${doc.id}/'));
@@ -1074,6 +1147,7 @@ class CloudBackup {
           'headReadMs': headsMs,
           'chunkFetchMs': chunkFetchUs / 1000,
           'chunkVerifyMs': chunkVerifyUs / 1000,
+          'workerRoundTripMs': workerRoundTripUs / 1000,
           'decodeMs': decodeMs,
           'headCount': heads.docs.length,
           'payloadCount': result.length,
@@ -1081,6 +1155,7 @@ class CloudBackup {
           'payloadReadCount': payloadReadCount,
           'decodedPayloadCount': decodedPayloadCount,
           'payloadCacheHits': payloadCacheHits,
+          'webWorkerFallback': webWorkerFallback,
           'web': kIsWeb,
         };
         return result;
