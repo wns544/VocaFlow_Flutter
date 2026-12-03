@@ -5377,13 +5377,27 @@ class _KanjiDetailSheetState extends State<_KanjiDetailSheet> {
   }
 
   KeyEventResult _handleDetailKeyEvent(FocusNode node, KeyEvent event) {
-    if (event is KeyDownEvent &&
-        studyDetailKeyboardCommandFor(event.logicalKey) ==
-            StudyDetailKeyboardCommand.close) {
-      Navigator.of(context).maybePop();
-      return KeyEventResult.handled;
+    if (event is! KeyDownEvent) return KeyEventResult.ignored;
+    switch (studyDetailKeyboardCommandFor(event.logicalKey)) {
+      case StudyDetailKeyboardCommand.close:
+        Navigator.of(context).maybePop();
+        return KeyEventResult.handled;
+      case StudyDetailKeyboardCommand.askWord:
+        unawaited(openChatGptWord());
+        return KeyEventResult.handled;
+      case StudyDetailKeyboardCommand.askMeaningOrigin:
+        unawaited(openChatGptMeaningOrigin());
+        return KeyEventResult.handled;
+      case StudyDetailKeyboardCommand.askExamples:
+        unawaited(openChatGptExamples());
+        return KeyEventResult.handled;
+      case StudyDetailKeyboardCommand.askKanji:
+        if (isKanjiDetail) unawaited(openChatGpt());
+        return KeyEventResult.handled;
+      case StudyDetailKeyboardCommand.open:
+      case null:
+        return KeyEventResult.ignored;
     }
-    return KeyEventResult.ignored;
   }
 
   @override
@@ -5607,26 +5621,26 @@ class _ChatGptQuestionSection extends StatelessWidget {
               _ChatGptQuestionButton(
                 key: const ValueKey('open-chatgpt-word'),
                 icon: Icons.auto_awesome,
-                label: '이 단어를 질문',
+                label: kIsWeb ? '1  이 단어를 질문' : '이 단어를 질문',
                 onPressed: onWordQuestion,
               ),
               _ChatGptQuestionButton(
                 key: const ValueKey('open-chatgpt-meaning-origin'),
                 icon: Icons.account_tree_outlined,
-                label: '왜 이런 뜻?',
+                label: kIsWeb ? '2  왜 이런 뜻?' : '왜 이런 뜻?',
                 onPressed: onMeaningOriginQuestion,
               ),
               _ChatGptQuestionButton(
                 key: const ValueKey('open-chatgpt-examples'),
                 icon: Icons.format_quote_outlined,
-                label: '예문 10개',
+                label: kIsWeb ? '3  예문 10개' : '예문 10개',
                 onPressed: onExamplesQuestion,
               ),
               if (showKanjiQuestion)
                 _ChatGptQuestionButton(
                   key: const ValueKey('open-chatgpt-kanji'),
                   icon: Icons.translate,
-                  label: '이 한자를 질문',
+                  label: kIsWeb ? '4  이 한자를 질문' : '이 한자를 질문',
                   onPressed: onKanjiQuestion,
                 )
               else
