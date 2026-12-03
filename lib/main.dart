@@ -2,7 +2,7 @@ import 'dart:async';
 import 'web_writer_guard.dart';
 import 'dart:convert';
 import 'dart:math';
-import 'dart:ui' show FrameTiming;
+import 'dart:ui' show FramePhase, FrameTiming;
 
 import 'package:file_picker/file_picker.dart';
 import 'package:firebase_auth/firebase_auth.dart';
@@ -318,6 +318,15 @@ class _VocaFlowAppState extends State<VocaFlowApp> {
   var startupSyncReady = false;
   var cloudSetupStarted = false;
   var openedBeforeCloudSync = false;
+  final Stopwatch _startupClock = Stopwatch();
+  final Map<String, int> _startupPhasesMs = {};
+  final List<int> _startupBuildUs = [];
+  final List<int> _startupRasterUs = [];
+  final List<int> _startupFrameSpanUs = [];
+  final List<int> _startupVsyncGapUs = [];
+  int? _lastStartupVsyncUs;
+  bool _startupTimingsAttached = false;
+  bool _startupSummaryRecorded = false;
 
   @override
   void initState() {
@@ -328,14 +337,103 @@ class _VocaFlowAppState extends State<VocaFlowApp> {
   }
 
   void _startLocalLoad() {
+    _startupClock
+      ..reset()
+      ..start();
+    _startupPhasesMs.clear();
+    _startupBuildUs.clear();
+    _startupRasterUs.clear();
+    _startupFrameSpanUs.clear();
+    _startupVsyncGapUs.clear();
+    _lastStartupVsyncUs = null;
+    _startupSummaryRecorded = false;
+    if (!_startupTimingsAttached) {
+      SchedulerBinding.instance.addTimingsCallback(_collectStartupFrameTimings);
+      _startupTimingsAttached = true;
+    }
     unawaited(_loadLocalState().catchError((Object error, StackTrace stack) {
       debugPrint('VOCASTARTUP local load failed: $error\n$stack');
+      NavigationTrace.record('startup_local_load_failed', {
+        'elapsedMs': _startupClock.elapsedMilliseconds,
+        'phasesMs': Map<String, int>.of(_startupPhasesMs),
+        'errorType': error.runtimeType.toString(),
+      });
+      _detachStartupFrameTimings();
       if (!mounted) return;
       setState(() {
         startupError = error;
         startupSyncReady = true;
       });
     }));
+  }
+
+  Future<T> _measureStartupPhase<T>(
+      String name, Future<T> Function() operation) async {
+    final watch = Stopwatch()..start();
+    try {
+      return await operation();
+    } finally {
+      _startupPhasesMs[name] = watch.elapsedMilliseconds;
+    }
+  }
+
+  void _collectStartupFrameTimings(List<FrameTiming> timings) {
+    if (startupSyncReady) return;
+    // Bound memory even if remote startup recovery takes a long time. Frame
+    // timings are diagnostic only and never enter the learning sync payload.
+    for (final timing in timings) {
+      if (_startupFrameSpanUs.length >= 2400) break;
+      final vsyncUs = timing.timestampInMicroseconds(FramePhase.vsyncStart);
+      final previousVsyncUs = _lastStartupVsyncUs;
+      if (previousVsyncUs != null && vsyncUs > previousVsyncUs) {
+        _startupVsyncGapUs.add(vsyncUs - previousVsyncUs);
+      }
+      _lastStartupVsyncUs = vsyncUs;
+      _startupBuildUs.add(timing.buildDuration.inMicroseconds);
+      _startupRasterUs.add(timing.rasterDuration.inMicroseconds);
+      _startupFrameSpanUs.add(timing.totalSpan.inMicroseconds);
+    }
+  }
+
+  int? _percentileMs(List<int> values, double percentile) {
+    if (values.isEmpty) return null;
+    final sorted = List<int>.of(values)..sort();
+    final index = ((sorted.length - 1) * percentile).ceil();
+    return (sorted[index] / 1000).round();
+  }
+
+  void _detachStartupFrameTimings() {
+    if (!_startupTimingsAttached) return;
+    SchedulerBinding.instance
+        .removeTimingsCallback(_collectStartupFrameTimings);
+    _startupTimingsAttached = false;
+  }
+
+  void _recordStartupPerformanceSummary() {
+    if (_startupSummaryRecorded) return;
+    _startupSummaryRecorded = true;
+    _detachStartupFrameTimings();
+    final frameBudgetUs = 16667;
+    _recordStartupDiagnostic('startup_performance_summary', data: {
+      'platform': kIsWeb ? 'web' : defaultTargetPlatform.name,
+      'totalToInteractiveMs': _startupClock.elapsedMilliseconds,
+      'phasesMs': Map<String, int>.of(_startupPhasesMs),
+      'spinnerFrames': _startupFrameSpanUs.length,
+      'framesOver16ms':
+          _startupFrameSpanUs.where((value) => value > frameBudgetUs).length,
+      'framesOver32ms': _startupFrameSpanUs
+          .where((value) => value > frameBudgetUs * 2)
+          .length,
+      'vsyncGapsOver50ms':
+          _startupVsyncGapUs.where((value) => value > 50000).length,
+      'vsyncGapsOver100ms':
+          _startupVsyncGapUs.where((value) => value > 100000).length,
+      'buildP95Ms': _percentileMs(_startupBuildUs, .95),
+      'rasterP95Ms': _percentileMs(_startupRasterUs, .95),
+      'frameSpanP95Ms': _percentileMs(_startupFrameSpanUs, .95),
+      'frameGapP95Ms': _percentileMs(_startupVsyncGapUs, .95),
+      'frameGapMaxMs': _percentileMs(_startupVsyncGapUs, 1),
+    });
   }
 
   void _retryLocalLoad() {
@@ -357,19 +455,26 @@ class _VocaFlowAppState extends State<VocaFlowApp> {
   Future<void> _loadLocalState() async {
     // Acquire before loading ANY shared cache or starting sync. Two web tabs
     // otherwise use stale whole-journal snapshots and the same replica ID.
-    await (widget.acquireWebWriter ?? ensureWebWriter)();
+    await _measureStartupPhase(
+        'webWriterGuard', () => (widget.acquireWebWriter ?? ensureWebWriter)());
     // Measurement builds must preserve the old install before loading or
     // migrating any learning preferences. Failure uses the startup retry UI.
-    await PerformanceProbe.instance.prepareRecovery();
+    await _measureStartupPhase(
+        'performanceRecovery', PerformanceProbe.instance.prepareRecovery);
     // The old XML can exceed 80MB. Move it natively before the plugin turns
     // it into Dart strings, then clean up any small remaining legacy values.
-    await prepareLargeLocalStoreMigration();
-    await migrateLegacyLargeLocalValues(await SharedPreferences.getInstance());
-    final localState = VocaStore.load();
+    await _measureStartupPhase(
+        'largeStoreMigration', prepareLargeLocalStoreMigration);
+    await _measureStartupPhase('legacyMigration', () async {
+      await migrateLegacyLargeLocalValues(
+          await SharedPreferences.getInstance());
+    });
+    final localState = _measureStartupPhase('storeLoad', VocaStore.load);
     if (kReleaseMode) {
       await Future<void>.delayed(flutterSplashMinimumDuration);
     }
     final value = await localState;
+    _startupPhasesMs['localStateReady'] = _startupClock.elapsedMilliseconds;
     if (PerformanceProbe.supported) {
       PerformanceProbe.instance.stateProvider = () => value.performanceState;
     }
@@ -392,9 +497,12 @@ class _VocaFlowAppState extends State<VocaFlowApp> {
     // open after a short deadline, then attach the cloud coordinator when the
     // same initialization future eventually succeeds. This does not cancel
     // or skip the merge; it only moves it behind the usable local screen.
-    final firebaseReadyBeforeDeadline = await waitForStartupSync(
-      firebaseInitialization,
-      timeout: const Duration(seconds: 2),
+    final firebaseReadyBeforeDeadline = await _measureStartupPhase(
+      'firebaseReadyWait',
+      () => waitForStartupSync(
+        firebaseInitialization,
+        timeout: const Duration(seconds: 2),
+      ),
     );
     if (!mounted) return;
     if (!firebaseReadyBeforeDeadline) {
@@ -458,11 +566,13 @@ class _VocaFlowAppState extends State<VocaFlowApp> {
       unawaited(_finishStartupSync());
     }
 
+    final cloudSyncWatch = Stopwatch()..start();
     final cachedDeadline = Timer(const Duration(seconds: 2), openCachedApp);
     try {
       _recordStartupDiagnostic('startup_sync_started');
       final operation = coordinator.mergeFromCloud(
         uploadMerged: false,
+        reason: '앱 시작',
         prefetchLearningHeads: true,
         onCachedLearningVerified: initialStudy == null
             ? null
@@ -489,6 +599,13 @@ class _VocaFlowAppState extends State<VocaFlowApp> {
       });
     } finally {
       cachedDeadline.cancel();
+      _startupPhasesMs['cloudMergeUntilSettled'] =
+          cloudSyncWatch.elapsedMilliseconds;
+      _recordStartupDiagnostic('startup_cloud_merge_timing', data: {
+        'elapsedMs': cloudSyncWatch.elapsedMilliseconds,
+        'interactiveAlready': startupSyncReady,
+        'platform': kIsWeb ? 'web' : defaultTargetPlatform.name,
+      });
       await _finishStartupSync();
     }
   }
@@ -518,6 +635,7 @@ class _VocaFlowAppState extends State<VocaFlowApp> {
           : null;
       startupSyncReady = true;
     });
+    _recordStartupPerformanceSummary();
     if (restorationNotified) return;
     restorationNotified = true;
     await _completeInitialRestoration();
@@ -533,6 +651,7 @@ class _VocaFlowAppState extends State<VocaFlowApp> {
 
   @override
   void dispose() {
+    _detachStartupFrameTimings();
     autoBackup?.dispose();
     autoBackupNotifier.dispose();
     super.dispose();

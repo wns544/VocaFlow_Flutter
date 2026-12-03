@@ -1061,8 +1061,9 @@ class AutoBackupCoordinator with WidgetsBindingObserver {
               enabled &&
               initialized &&
               store.hasDurableLearningCache
-          ? _readLearningHeads().then<LearningSnapshotHeads?>((heads) => heads,
-              onError: (Object _, StackTrace __) => null)
+          ? _measureStartupSyncPhase(reason, 'server_heads', _readLearningHeads)
+              .then<LearningSnapshotHeads?>((heads) => heads,
+                  onError: (Object _, StackTrace __) => null)
           : null;
       Future<void> releaseCachedStartup() async {
         if (learningHeads == null || onCachedLearningVerified == null) return;
@@ -1098,10 +1099,22 @@ class AutoBackupCoordinator with WidgetsBindingObserver {
       if (pullManagedBooks) {
         // A dirty local book is deliberately left untouched until its base
         // revision is checked by the transactional upload.
-        await _pullManagedBooks(reason: reason);
-        await _sendPendingArchives(reason: '$reason · 복원본 보관');
+        await _measureStartupSyncPhase(
+          reason,
+          'managed_books',
+          () => _pullManagedBooks(reason: reason),
+        );
+        await _measureStartupSyncPhase(
+          reason,
+          'restore_archives',
+          () => _sendPendingArchives(reason: '$reason · 복원본 보관'),
+        );
         if (store.cloudChanges.managedBookContentDirty) {
-          await _sendManagedBookContent(reason: '$reason · 로컬 단어장 반영');
+          await _measureStartupSyncPhase(
+            reason,
+            'managed_book_upload',
+            () => _sendManagedBookContent(reason: '$reason · 로컬 단어장 반영'),
+          );
         }
       }
       if (pullLearningState && enabled && initialized) {
@@ -1119,7 +1132,11 @@ class AutoBackupCoordinator with WidgetsBindingObserver {
           initialized &&
           uploadMerged &&
           store.cloudChanges.learningStateDirty) {
-        await _sendLearningState(reason: '$reason · 병합 반영');
+        await _measureStartupSyncPhase(
+          reason,
+          'learning_upload',
+          () => _sendLearningState(reason: '$reason · 병합 반영'),
+        );
       }
       succeeded = true;
     } catch (error, stackTrace) {
@@ -1477,6 +1494,29 @@ class AutoBackupCoordinator with WidgetsBindingObserver {
     }
   }
 
+  Future<T> _measureStartupSyncPhase<T>(
+    String reason,
+    String phase,
+    Future<T> Function() operation,
+  ) async {
+    if (reason != '앱 시작') return operation();
+    final watch = Stopwatch()..start();
+    var failed = false;
+    try {
+      return await operation();
+    } catch (_) {
+      failed = true;
+      rethrow;
+    } finally {
+      unawaited(store.cloudChanges
+          .recordDiagnostic('startup_sync_phase_timing', data: {
+        'phase': phase,
+        'elapsedMs': watch.elapsedMilliseconds,
+        'failed': failed,
+      }).catchError((Object _) {}));
+    }
+  }
+
   Future<LearningSnapshotHeads> _readLearningHeads() =>
       PerformanceProbe.measure(
           'learning_read_heads', cloud.readLearningHeadsFromServer);
@@ -1564,15 +1604,24 @@ class AutoBackupCoordinator with WidgetsBindingObserver {
       }
       final snapshots = await PerformanceProbe.measure(
           'learning_download',
-          () => verifiedHeads == null
-              ? cloud.downloadLearningStates()
-              : cloud.downloadLearningStatesAt(verifiedHeads));
+          () => _measureStartupSyncPhase(
+                reason,
+                'learning_download',
+                () => verifiedHeads == null
+                    ? cloud.downloadLearningStates()
+                    : cloud.downloadLearningStatesAt(verifiedHeads),
+              ));
       if (user?.uid != accountId) return;
       if (snapshots.every((snapshot) => snapshot['schema'] != 2)) {
         await store.importLegacyForSyncV2(snapshots);
       }
       await PerformanceProbe.measure(
-          'learning_apply', () => store.applyLearningStateSnapshots(snapshots));
+          'learning_apply',
+          () => _measureStartupSyncPhase(
+                reason,
+                'learning_local_merge',
+                () => store.applyLearningStateSnapshots(snapshots),
+              ));
       _mergedLearningAccountId = accountId;
       _mergedLearningRevisions = accountId == null
           ? null

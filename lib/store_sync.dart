@@ -384,6 +384,35 @@ extension VocaStoreSync on VocaStore {
     word.lastWrongAt = DateTime.tryParse('${raw['lastWrongAt']}');
   }
 
+  bool _applyWordStateIfChanged(Word word, Map raw) {
+    final state = StudyState.values.firstWhere(
+        (value) => value.name == raw['state'],
+        orElse: () => StudyState.fresh);
+    final correctCount = (raw['correctCount'] as num?)?.toInt() ?? 0;
+    final wrongCount = (raw['wrongCount'] as num?)?.toInt() ?? 0;
+    final lastStudiedText = raw['lastStudiedAt']?.toString();
+    final lastWrongText = raw['lastWrongAt']?.toString();
+    final lastStudiedAt = lastStudiedText == word.lastStudiedAt?.toIso8601String()
+        ? word.lastStudiedAt
+        : DateTime.tryParse('$lastStudiedText');
+    final lastWrongAt = lastWrongText == word.lastWrongAt?.toIso8601String()
+        ? word.lastWrongAt
+        : DateTime.tryParse('$lastWrongText');
+    if (word.state == state &&
+        word.correctCount == correctCount &&
+        word.wrongCount == wrongCount &&
+        word.lastStudiedAt == lastStudiedAt &&
+        word.lastWrongAt == lastWrongAt) {
+      return false;
+    }
+    word.state = state;
+    word.correctCount = correctCount;
+    word.wrongCount = wrongCount;
+    word.lastStudiedAt = lastStudiedAt;
+    word.lastWrongAt = lastWrongAt;
+    return true;
+  }
+
   void _restoreDownloadedCardLearning(Word word, String bookId) {
     final replica = _replica;
     if (replica == null) return;
@@ -488,17 +517,13 @@ extension VocaStoreSync on VocaStore {
       }
       for (final word in book.words) {
         final raw = wordRecords['word/${book.id}/${word.id}']?['value'];
-        final before = _wordStatePatch(word);
+        var stateChanged = false;
         if (raw is Map) {
-          _applyWordState(word, raw);
+          stateChanged = _applyWordStateIfChanged(word, raw);
         } else if (reset != null) {
-          _applyWordState(word, {});
+          stateChanged = _applyWordStateIfChanged(word, const {});
         }
-        final after = _wordStatePatch(word);
-        if (before.length != after.length ||
-            before.entries.any((entry) => after[entry.key] != entry.value)) {
-          bookChanged = true;
-        }
+        if (stateChanged) bookChanged = true;
         final favorite = values['favorite/${book.id}/${word.id}'];
         if (favorite is bool && word.isFavorite != favorite) {
           word.isFavorite = favorite;
