@@ -24,16 +24,32 @@ class SyncReplica {
   }
 
   /// A standalone merge entry point suitable for Flutter's compute isolate.
-  static Map<String, dynamic> mergeEnvelopes(Map<String, dynamic> input) {
+  static Map<String, dynamic> mergeEnvelopes(Map<String, dynamic> input) =>
+      Map<String, dynamic>.from(
+        mergeEnvelopesWithStatus(input)['snapshot'] as Map,
+      );
+
+  /// Merge envelopes and report whether the visible replica projection changed.
+  /// Recovery-only additions still need to be persisted, but they do not need
+  /// to rebuild every local card and statistics view.
+  static Map<String, dynamic> mergeEnvelopesWithStatus(
+      Map<String, dynamic> input) {
     final replica =
         SyncReplica.fromJson(Map<String, dynamic>.from(input['local'] as Map));
     final remote = input['remote'] as List;
+    var projectionChanged = false;
     for (final raw in remote) {
-      replica._merge(Map<String, dynamic>.from(raw as Map),
-          resolveSessions: false);
+      projectionChanged = replica._merge(Map<String, dynamic>.from(raw as Map),
+              resolveSessions: false) ||
+          projectionChanged;
     }
-    if (remote.isNotEmpty) replica._resolveSessions();
-    return replica.toJson();
+    if (remote.isNotEmpty) {
+      projectionChanged = replica._resolveSessions() || projectionChanged;
+    }
+    return {
+      'snapshot': replica.toJson(),
+      'projectionChanged': projectionChanged,
+    };
   }
 
   /// Web version of [mergeEnvelopes] that yields between record batches so
@@ -44,6 +60,7 @@ class SyncReplica {
         SyncReplica.fromJson(Map<String, dynamic>.from(input['local'] as Map));
     final remote = input['remote'] as List;
     var processed = 0;
+    var projectionChanged = false;
     for (final raw in remote) {
       final envelope = Map<String, dynamic>.from(raw as Map);
       if (envelope['schema'] != 2 || envelope['records'] is! Map) {
@@ -64,7 +81,9 @@ class SyncReplica {
         }
       }
       for (final entry in (envelope['records'] as Map).entries) {
-        replica._mergeRecord(entry.key.toString(), entry.value as Map);
+        projectionChanged =
+            replica._mergeRecord(entry.key.toString(), entry.value as Map) ||
+                projectionChanged;
         if (++processed % 128 == 0) {
           await Future<void>.delayed(Duration.zero);
         }
@@ -77,11 +96,14 @@ class SyncReplica {
           if (key.startsWith('session/') && key.contains('@'))
             key.substring(0, key.lastIndexOf('@', key.lastIndexOf('@') - 1)),
       }) {
-        replica._resolveSession(key);
+        projectionChanged = replica._resolveSession(key) || projectionChanged;
         await Future<void>.delayed(Duration.zero);
       }
     }
-    return replica.toJson();
+    return {
+      'snapshot': replica.toJson(),
+      'projectionChanged': projectionChanged,
+    };
   }
 
   final String deviceId;
@@ -192,7 +214,7 @@ class SyncReplica {
 
   /// Reduce the entire retained causal frontier, never pairwise winners.
   /// Pairwise causal/primary/LWW comparisons are not transitive.
-  void _resolveSession(String key) {
+  bool _resolveSession(String key) {
     final candidates = <String, Map<String, dynamic>>{};
     for (final entry in recovery.entries) {
       if (entry.key.startsWith('$key@')) {
@@ -215,7 +237,7 @@ class SyncReplica {
       }
     }
     var eligible = candidates.values.toList();
-    if (eligible.isEmpty) return;
+    if (eligible.isEmpty) return false;
     final tombstones = eligible.where((r) => r['value'] == null).toList()
       ..sort(compare);
     if (tombstones.isNotEmpty) {
@@ -366,13 +388,17 @@ class SyncReplica {
           ? clockOrder
           : canonical(a).compareTo(canonical(b));
     });
-    records[key] = frontier.last;
+    final selected = frontier.last;
+    final previous = records[key];
+    if (previous != null && _sameJsonValue(previous, selected)) return false;
+    records[key] = selected;
+    return true;
   }
 
   void merge(Map<String, dynamic> envelope) =>
       _merge(envelope, resolveSessions: true);
 
-  void _merge(Map<String, dynamic> envelope, {required bool resolveSessions}) {
+  bool _merge(Map<String, dynamic> envelope, {required bool resolveSessions}) {
     if (envelope['schema'] != 2 || envelope['records'] is! Map) {
       throw const FormatException('Unsupported sync snapshot');
     }
@@ -387,13 +413,19 @@ class SyncReplica {
         }
       }
     }
+    var projectionChanged = false;
     for (final entry in (envelope['records'] as Map).entries) {
-      _mergeRecord(entry.key.toString(), entry.value as Map);
+      projectionChanged =
+          _mergeRecord(entry.key.toString(), entry.value as Map) ||
+              projectionChanged;
     }
-    if (resolveSessions) _resolveSessions();
+    if (resolveSessions) {
+      projectionChanged = _resolveSessions() || projectionChanged;
+    }
+    return projectionChanged;
   }
 
-  void _mergeRecord(String key, Map rawIncoming) {
+  bool _mergeRecord(String key, Map rawIncoming) {
     final incoming = Map<String, dynamic>.from(rawIncoming);
     final stamp = (incoming['clock'] as num).toInt();
     if (stamp > clock) clock = stamp;
@@ -401,7 +433,7 @@ class SyncReplica {
     if (key.startsWith('session/')) {
       if (local != null) _archive(key, local);
       _archive(key, incoming);
-      return;
+      return false;
     }
     // Legacy daily totals overlap between devices: merge maxima only at the
     // zero-clock baseline. New events have unique IDs and are added once.
@@ -414,14 +446,20 @@ class SyncReplica {
         if ((count.value as num) > ((counts[count.key] as num?) ?? 0))
           counts[count.key.toString()] = count.value;
       }
-      records[key] = {...local, 'value': counts};
-      return;
+      final merged = {...local, 'value': counts};
+      if (_sameJsonValue(local, merged)) return false;
+      records[key] = merged;
+      return true;
     }
     final order = local == null ? 1 : compare(incoming, local);
-    if (local == null || order > 0) records[key] = incoming;
+    if (local == null || order > 0) {
+      records[key] = incoming;
+      return true;
+    }
+    return false;
   }
 
-  void _resolveSessions() {
+  bool _resolveSessions() {
     // Resolve the retained history once after gathering every device, rather
     // than redoing the same comparisons for every downloaded envelope.
     // An envelope may carry a previously hidden branch in recovery only.
@@ -431,9 +469,11 @@ class SyncReplica {
         if (key.startsWith('session/') && key.contains('@'))
           key.substring(0, key.lastIndexOf('@', key.lastIndexOf('@') - 1)),
     };
+    var changed = false;
     for (final key in sessionKeys) {
-      _resolveSession(key);
+      changed = _resolveSession(key) || changed;
     }
+    return changed;
   }
 
   Map<String, dynamic> get values => {

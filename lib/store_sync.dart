@@ -302,25 +302,31 @@ extension VocaStoreSync on VocaStore {
         };
         // Widget tests run with a fake async clock that cannot await a real
         // isolate. Production native builds keep this costly merge off the UI.
-        final merged = kIsWeb
+        final mergeResult = kIsWeb
             ? await SyncReplica.mergeEnvelopesResponsive(mergeInput)
             : kDebugMode
-                ? SyncReplica.mergeEnvelopes(mergeInput)
-                : await compute(SyncReplica.mergeEnvelopes, mergeInput);
+                ? SyncReplica.mergeEnvelopesWithStatus(mergeInput)
+                : await compute(
+                    SyncReplica.mergeEnvelopesWithStatus, mergeInput);
+        final projectionChanged = mergeResult['projectionChanged'] == true;
+        final merged =
+            Map<String, dynamic>.from(mergeResult['snapshot'] as Map);
         _replica = SyncReplica.fromJson(merged);
         final mergeMs = mergeTime.elapsedMilliseconds;
         final valueApplyTime = Stopwatch()..start();
-        await _applyReplicaValues();
+        if (projectionChanged) await _applyReplicaValues();
         final applyMs = valueApplyTime.elapsedMilliseconds;
         if (captureMs >= 16 || mergeMs >= 16 || applyMs >= 16) {
           debugPrint('VocaPerf syncApply capture=${captureMs}ms '
               'merge=${mergeMs}ms apply=${applyMs}ms '
+              'projectionChanged=$projectionChanged '
               'records=${_replica!.records.length}');
           unawaited(
               cloudChanges.recordDiagnostic('sync_replica_apply_timing', data: {
             'captureMs': captureMs,
             'mergeMs': mergeMs,
             'applyMs': applyMs,
+            'projectionChanged': projectionChanged,
             'recordCount': _replica!.records.length,
           }));
         }
