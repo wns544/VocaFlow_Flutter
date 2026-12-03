@@ -44,7 +44,12 @@ class PerformanceCapture(private val context: Context) {
     }
 
     @Synchronized fun prepareRecovery() {
-        val target = File(root, "recovery-before-v80")
+        val versionName = context.packageManager
+            .getPackageInfo(context.packageName, 0)
+            .versionName
+            ?.replace(Regex("[^A-Za-z0-9._-]"), "_")
+            ?: "unknown"
+        val target = File(root, "recovery-before-$versionName")
         if (File(target, "complete.json").isFile) return
         check(root.mkdirs() || root.isDirectory)
         val prefs = File(context.applicationInfo.dataDir, "shared_prefs/FlutterSharedPreferences.xml")
