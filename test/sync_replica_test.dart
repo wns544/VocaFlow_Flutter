@@ -55,6 +55,91 @@ void main() {
     expect(replica.records['word/book/1']!['value']['count'], 1.0);
   });
 
+  test('merge status skips unchanged values and detects changed values', () {
+    final initial = {
+      'word/book/1': {'state': 'fresh'}
+    };
+    final local = SyncReplica('phone')..seed(initial);
+    final duplicate = SyncReplica('phone')..seed(initial);
+
+    final unchanged = SyncReplica.mergeEnvelopesWithStatus({
+      'local': local.toJson(),
+      'remote': [duplicate.toJson()],
+    });
+    expect(unchanged['projectionChanged'], isFalse);
+    expect(unchanged['snapshot'], local.toJson());
+
+    final changed = SyncReplica('web')..seed(initial);
+    changed.capture({
+      'word/book/1': {'state': 'memorized'}
+    }, nowMicros: 10);
+    final merged = SyncReplica.mergeEnvelopesWithStatus({
+      'local': local.toJson(),
+      'remote': [changed.toJson()],
+    });
+    expect(merged['projectionChanged'], isTrue);
+    expect(
+      (merged['snapshot'] as Map)['records']['word/book/1']['value'],
+      {'state': 'memorized'},
+    );
+  });
+
+  test('session progress changes are never classified as a no-op', () {
+    final initial = {
+      'session/course': {
+        'active': {
+          'runId': 'run-1',
+          'decisionSequence': 1,
+          'roundNumber': 1,
+          'roundTotal': 5,
+          'roundCompleted': 1,
+          'updatedAt': '2026-12-04T00:00:00Z',
+          'progress': {
+            'schema': 1,
+            'vector': {'phone': 1},
+            'primary': 'phone',
+            'device': 'phone',
+            'regressionEpoch': 0,
+          },
+        },
+        'words': <String, dynamic>{},
+      }
+    };
+    final local = SyncReplica('phone')..seed(initial);
+    final remote = SyncReplica('web')..seed(initial);
+    remote.capture({
+      'session/course': {
+        'active': {
+          'runId': 'run-1',
+          'decisionSequence': 2,
+          'roundNumber': 1,
+          'roundTotal': 5,
+          'roundCompleted': 2,
+          'updatedAt': '2026-12-04T00:00:01Z',
+          'progress': {
+            'schema': 1,
+            'vector': {'phone': 2},
+            'primary': 'phone',
+            'device': 'phone',
+            'regressionEpoch': 0,
+          },
+        },
+        'words': <String, dynamic>{},
+      }
+    }, nowMicros: 20);
+
+    final merged = SyncReplica.mergeEnvelopesWithStatus({
+      'local': local.toJson(),
+      'remote': [remote.toJson()],
+    });
+    expect(merged['projectionChanged'], isTrue);
+    expect(
+      (merged['snapshot'] as Map)['records']['session/course']['value']
+          ['active']['roundCompleted'],
+      2,
+    );
+  });
+
   test('conflicting queues converge and preserve losing branch', () {
     final a = SyncReplica('a')
       ..seed({
@@ -244,7 +329,7 @@ void main() {
     expect(next.undoHaptics, isTrue);
   });
 
-  test('account snapshot and recovery checkpoint contain identical books',
+  test('account snapshot and recovery checkpoint match after account switch',
       () async {
     SharedPreferences.setMockInitialValues({});
     final store = await VocaStore.load();
@@ -254,6 +339,11 @@ void main() {
     ]);
     await store.mark(book.words.first, StudyState.memorized, bookId: book.id);
     await store.syncV2Snapshot();
+    // Full-library recovery checkpoints are refreshed on account transitions,
+    // not on every learning upload. Switching away and back exercises that
+    // intentional checkpoint boundary without reintroducing per-sync copies.
+    await store.activateAccount('other-account');
+    await store.activateAccount('snapshot-account');
     final prefs = await SharedPreferences.getInstance();
     final account = jsonDecode((await readLargeLocalValue(
         prefs, 'accountState.v1.snapshot-account'))!) as Map;
