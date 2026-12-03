@@ -420,12 +420,16 @@ class _VocaFlowAppState extends State<VocaFlowApp> {
     if (_startupSummaryRecorded) return;
     _startupSummaryRecorded = true;
     _detachStartupFrameTimings();
+    final frameBudget120HzUs = FrameMetricsWindow.frameBudget120HzUs;
     final frameBudgetUs = 16667;
     _recordStartupDiagnostic('startup_performance_summary', data: {
       'platform': kIsWeb ? 'web' : defaultTargetPlatform.name,
       'totalToInteractiveMs': _startupClock.elapsedMilliseconds,
       'phasesMs': Map<String, int>.of(_startupPhasesMs),
       'spinnerFrames': _startupFrameSpanUs.length,
+      'framesOver8ms': _startupFrameSpanUs
+          .where((value) => value > frameBudget120HzUs)
+          .length,
       'framesOver16ms':
           _startupFrameSpanUs.where((value) => value > frameBudgetUs).length,
       'framesOver32ms': _startupFrameSpanUs
@@ -2303,6 +2307,7 @@ class _CardStudyPageState extends State<CardStudyPage>
   Timer? _flipMeasureTimer;
   int _flipMeasureGeneration = 0;
   int _flipFrameCount = 0;
+  int _flipFramesOver8MsCount = 0;
   int _flipSlowFrameCount = 0;
   int _flipBuildMaxUs = 0;
   int _flipRasterMaxUs = 0;
@@ -2311,6 +2316,7 @@ class _CardStudyPageState extends State<CardStudyPage>
   Timer? _swipeMeasureTimer;
   int _swipeMeasureGeneration = 0;
   int _swipeFrameCount = 0;
+  int _swipeFramesOver8MsCount = 0;
   int _swipeSlowFrameCount = 0;
   int _swipeBuildMaxUs = 0;
   int _swipeRasterMaxUs = 0;
@@ -2337,6 +2343,7 @@ class _CardStudyPageState extends State<CardStudyPage>
     final started = DateTime.now();
     _flipMeasureUntil = started.add(const Duration(milliseconds: 550));
     _flipFrameCount = 0;
+    _flipFramesOver8MsCount = 0;
     _flipSlowFrameCount = 0;
     _flipBuildMaxUs = 0;
     _flipRasterMaxUs = 0;
@@ -2353,6 +2360,7 @@ class _CardStudyPageState extends State<CardStudyPage>
         'wordId': wordId,
         'sampleMs': DateTime.now().difference(started).inMilliseconds,
         'frameCount': _flipFrameCount,
+        'framesOver8ms': _flipFramesOver8MsCount,
         'slow16ms': _flipSlowFrameCount,
         'buildMaxUs': _flipBuildMaxUs,
         'rasterMaxUs': _flipRasterMaxUs,
@@ -2367,6 +2375,7 @@ class _CardStudyPageState extends State<CardStudyPage>
     final started = DateTime.now();
     _swipeMeasureUntil = started.add(const Duration(milliseconds: 500));
     _swipeFrameCount = 0;
+    _swipeFramesOver8MsCount = 0;
     _swipeSlowFrameCount = 0;
     _swipeBuildMaxUs = 0;
     _swipeRasterMaxUs = 0;
@@ -2383,6 +2392,7 @@ class _CardStudyPageState extends State<CardStudyPage>
         'frontId': frontId,
         'sampleMs': DateTime.now().difference(started).inMilliseconds,
         'frameCount': _swipeFrameCount,
+        'framesOver8ms': _swipeFramesOver8MsCount,
         'slow16ms': _swipeSlowFrameCount,
         'buildMaxUs': _swipeBuildMaxUs,
         'rasterMaxUs': _swipeRasterMaxUs,
@@ -2409,6 +2419,11 @@ class _CardStudyPageState extends State<CardStudyPage>
     if (_swipeMeasureUntil case final swipeUntil?) {
       if (!DateTime.now().isAfter(swipeUntil)) {
         _swipeFrameCount += frames.length;
+        _swipeFramesOver8MsCount += frames
+            .where((frame) =>
+                frame.totalSpan.inMicroseconds >
+                FrameMetricsWindow.frameBudget120HzUs)
+            .length;
         _swipeSlowFrameCount += frames
             .where((frame) =>
                 frame.buildDuration.inMicroseconds > 16667 ||
@@ -2429,6 +2444,11 @@ class _CardStudyPageState extends State<CardStudyPage>
     if (_flipMeasureUntil case final flipUntil?) {
       if (!DateTime.now().isAfter(flipUntil)) {
         _flipFrameCount += frames.length;
+        _flipFramesOver8MsCount += frames
+            .where((frame) =>
+                frame.totalSpan.inMicroseconds >
+                FrameMetricsWindow.frameBudget120HzUs)
+            .length;
         _flipSlowFrameCount += frames
             .where((frame) =>
                 frame.buildDuration.inMicroseconds > 16667 ||

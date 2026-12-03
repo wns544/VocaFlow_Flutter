@@ -4,6 +4,8 @@
 /// used to distinguish slow Flutter builds from slow rasterization and long
 /// gaps between presented frames on both native and web builds.
 class FrameMetricsWindow {
+  // 120 Hz sensitivity point; compare alongside 16 ms for 60 Hz displays.
+  static const frameBudget120HzUs = 8333;
   static const _bucketUpperBoundsUs = <int>[
     1000,
     4000,
@@ -23,6 +25,7 @@ class FrameMetricsWindow {
   final List<int> _spanBuckets = List.filled(_bucketUpperBoundsUs.length, 0);
   final List<int> _gapBuckets = List.filled(_bucketUpperBoundsUs.length, 0);
   int frameCount = 0;
+  int framesOver8Ms = 0;
   int framesOver16Ms = 0;
   int framesOver32Ms = 0;
   int gapsOver50Ms = 0;
@@ -43,6 +46,7 @@ class FrameMetricsWindow {
     _add(_buildBuckets, buildUs);
     _add(_rasterBuckets, rasterUs);
     _add(_spanBuckets, spanUs);
+    if (spanUs > frameBudget120HzUs) framesOver8Ms++;
     if (spanUs > 16667) framesOver16Ms++;
     if (spanUs > 33334) framesOver32Ms++;
     if (buildUs > maxBuildUs) maxBuildUs = buildUs;
@@ -60,6 +64,7 @@ class FrameMetricsWindow {
 
   Map<String, int> summary() => {
         'frameCount': frameCount,
+        'framesOver8ms': framesOver8Ms,
         'framesOver16ms': framesOver16Ms,
         'framesOver32ms': framesOver32Ms,
         'buildP95Us': _percentile(_buildBuckets, frameCount, .95),
@@ -88,6 +93,7 @@ class FrameMetricsWindow {
       }
     }
     frameCount = 0;
+    framesOver8Ms = 0;
     framesOver16Ms = 0;
     framesOver32Ms = 0;
     gapsOver50Ms = 0;
