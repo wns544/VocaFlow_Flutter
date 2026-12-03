@@ -14,11 +14,45 @@ void main() {
     );
     expect(
       studyDetailKeyboardCommandFor(LogicalKeyboardKey.arrowLeft),
-      isNull,
+      StudyDetailKeyboardCommand.previousKanji,
     );
     expect(
       studyDetailKeyboardCommandFor(LogicalKeyboardKey.arrowRight),
-      isNull,
+      StudyDetailKeyboardCommand.nextKanji,
+    );
+  });
+
+  test('Q W E open the three kanji dictionaries', () {
+    expect(
+      studyDetailKeyboardCommandFor(LogicalKeyboardKey.keyQ),
+      StudyDetailKeyboardCommand.searchTongHanja,
+    );
+    expect(
+      studyDetailKeyboardCommandFor(LogicalKeyboardKey.keyW),
+      StudyDetailKeyboardCommand.searchNihongoKanji,
+    );
+    expect(
+      studyDetailKeyboardCommandFor(LogicalKeyboardKey.keyE),
+      StudyDetailKeyboardCommand.searchNaverHanja,
+    );
+  });
+
+  test('kanji navigation stops safely at both ends', () {
+    expect(
+      movedStudyDetailKanjiIndex(currentIndex: 0, count: 2, delta: -1),
+      0,
+    );
+    expect(
+      movedStudyDetailKanjiIndex(currentIndex: 0, count: 2, delta: 1),
+      1,
+    );
+    expect(
+      movedStudyDetailKanjiIndex(currentIndex: 1, count: 2, delta: 1),
+      1,
+    );
+    expect(
+      movedStudyDetailKanjiIndex(currentIndex: -1, count: 2, delta: 1),
+      -1,
     );
   });
 

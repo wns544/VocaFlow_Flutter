@@ -3,6 +3,11 @@ import 'package:flutter/services.dart';
 enum StudyDetailKeyboardCommand {
   open,
   close,
+  previousKanji,
+  nextKanji,
+  searchTongHanja,
+  searchNihongoKanji,
+  searchNaverHanja,
   askWord,
   askMeaningOrigin,
   askExamples,
@@ -16,6 +21,21 @@ StudyDetailKeyboardCommand? studyDetailKeyboardCommandFor(
   }
   if (key == LogicalKeyboardKey.arrowDown) {
     return StudyDetailKeyboardCommand.close;
+  }
+  if (key == LogicalKeyboardKey.arrowLeft) {
+    return StudyDetailKeyboardCommand.previousKanji;
+  }
+  if (key == LogicalKeyboardKey.arrowRight) {
+    return StudyDetailKeyboardCommand.nextKanji;
+  }
+  if (key == LogicalKeyboardKey.keyQ) {
+    return StudyDetailKeyboardCommand.searchTongHanja;
+  }
+  if (key == LogicalKeyboardKey.keyW) {
+    return StudyDetailKeyboardCommand.searchNihongoKanji;
+  }
+  if (key == LogicalKeyboardKey.keyE) {
+    return StudyDetailKeyboardCommand.searchNaverHanja;
   }
   if (key == LogicalKeyboardKey.digit1 ||
       key == LogicalKeyboardKey.numpad1) {
@@ -34,4 +54,15 @@ StudyDetailKeyboardCommand? studyDetailKeyboardCommandFor(
     return StudyDetailKeyboardCommand.askKanji;
   }
   return null;
+}
+
+int movedStudyDetailKanjiIndex({
+  required int currentIndex,
+  required int count,
+  required int delta,
+}) {
+  if (count <= 0 || currentIndex < 0 || currentIndex >= count) {
+    return currentIndex;
+  }
+  return (currentIndex + delta).clamp(0, count - 1);
 }

@@ -4375,7 +4375,7 @@ class _CardStudyPageState extends State<CardStudyPage>
                   if (kIsWeb) ...[
                     const SizedBox(height: 4),
                     Text(
-                      '키보드: Space 카드 보기 · 1/←/↑ ${stateForDirection(false) == StudyState.memorized ? '외움' : '다시'} · 2/→/↓ ${stateForDirection(true) == StudyState.memorized ? '외움' : '다시'} · Z 되돌리기',
+                      '키보드: Space/Enter 카드 보기 · 1/← ${stateForDirection(false) == StudyState.memorized ? '외움' : '다시'} · 2/→ ${stateForDirection(true) == StudyState.memorized ? '외움' : '다시'} · ↑ 상세보기 · Z 되돌리기',
                       textAlign: TextAlign.center,
                       style: const TextStyle(
                           color: Color(0xFF8E8E93), fontSize: 11),
@@ -5129,19 +5129,48 @@ class _KanjiDetailSheetState extends State<_KanjiDetailSheet> {
   final _pronunciationResolver =
       PronunciationResolver(PronunciationPackStore());
   final _pronunciationSelections = PronunciationSelectionStore();
+  late final List<String> _termKanji;
+  late String _character;
+  late int _kanjiIndex;
+  late Future<KoreanHanjaEntry?> korean;
+  late Future<JapaneseKanjiEntry?> japanese;
   bool get isKanjiDetail =>
-      widget.character.runes.length == 1 && isHanCharacter(widget.character);
-  late final Future<KoreanHanjaEntry?> korean = isKanjiDetail
-      ? widget.service.lookupKorean(widget.character)
-      : Future<KoreanHanjaEntry?>.value(null);
-  late final Future<JapaneseKanjiEntry?> japanese = isKanjiDetail
-      ? widget.service.lookupJapanese(widget.character)
-      : Future<JapaneseKanjiEntry?>.value(null);
+      _character.runes.length == 1 && isHanCharacter(_character);
 
   @override
   void initState() {
     super.initState();
+    _termKanji = widget.word.term.runes
+        .map(String.fromCharCode)
+        .where(isHanCharacter)
+        .toList(growable: false);
+    _character = widget.character;
+    _kanjiIndex = _termKanji.indexOf(_character);
+    _refreshKanjiLookups();
     unawaited(_loadPronunciationSelections());
+  }
+
+  void _refreshKanjiLookups() {
+    korean = isKanjiDetail
+        ? widget.service.lookupKorean(_character)
+        : Future<KoreanHanjaEntry?>.value(null);
+    japanese = isKanjiDetail
+        ? widget.service.lookupJapanese(_character)
+        : Future<JapaneseKanjiEntry?>.value(null);
+  }
+
+  void _moveKanji(int delta) {
+    final nextIndex = movedStudyDetailKanjiIndex(
+      currentIndex: _kanjiIndex,
+      count: _termKanji.length,
+      delta: delta,
+    );
+    if (nextIndex == _kanjiIndex) return;
+    setState(() {
+      _kanjiIndex = nextIndex;
+      _character = _termKanji[nextIndex];
+      _refreshKanjiLookups();
+    });
   }
 
   Future<void> _loadPronunciationSelections() async {
@@ -5180,12 +5209,12 @@ class _KanjiDetailSheetState extends State<_KanjiDetailSheet> {
   }
 
   Future<void> copyCharacter() async {
-    await Clipboard.setData(ClipboardData(text: widget.character));
-    showMessage('“${widget.character}” 복사 완료');
+    await Clipboard.setData(ClipboardData(text: _character));
+    showMessage('“$_character” 복사 완료');
   }
 
   Future<void> openNaver() async {
-    final uri = naverHanjaSearchUri(widget.character);
+    final uri = naverHanjaSearchUri(_character);
     if (widget.store.openDictionaryInApp && !kIsWeb) {
       await Navigator.of(context, rootNavigator: true).push(
         MaterialPageRoute(
@@ -5202,7 +5231,7 @@ class _KanjiDetailSheetState extends State<_KanjiDetailSheet> {
   }
 
   Future<void> openTongHanja() async {
-    final uri = tongHanjaSearchUri(widget.character);
+    final uri = tongHanjaSearchUri(_character);
     if (widget.store.openDictionaryInApp && !kIsWeb) {
       await Navigator.of(context, rootNavigator: true).push(
         MaterialPageRoute(
@@ -5220,7 +5249,7 @@ class _KanjiDetailSheetState extends State<_KanjiDetailSheet> {
   }
 
   Future<void> openNihongoKanji() async {
-    final uri = nihongoKanjiSearchUri(widget.character);
+    final uri = nihongoKanjiSearchUri(_character);
     if (widget.store.openDictionaryInApp && !kIsWeb) {
       await Navigator.of(context, rootNavigator: true).push(
         MaterialPageRoute(
@@ -5239,7 +5268,7 @@ class _KanjiDetailSheetState extends State<_KanjiDetailSheet> {
   Future<void> openChatGpt() async {
     await openChatGptPrompt(buildChatGptKanjiPrompt(
       template: widget.store.chatGptKanjiPromptTemplate,
-      character: widget.character,
+      character: _character,
       term: widget.word.term,
       reading: widget.word.reading,
       meaning: widget.word.meaning,
@@ -5382,6 +5411,21 @@ class _KanjiDetailSheetState extends State<_KanjiDetailSheet> {
       case StudyDetailKeyboardCommand.close:
         Navigator.of(context).maybePop();
         return KeyEventResult.handled;
+      case StudyDetailKeyboardCommand.previousKanji:
+        _moveKanji(-1);
+        return KeyEventResult.handled;
+      case StudyDetailKeyboardCommand.nextKanji:
+        _moveKanji(1);
+        return KeyEventResult.handled;
+      case StudyDetailKeyboardCommand.searchTongHanja:
+        if (isKanjiDetail) unawaited(openTongHanja());
+        return KeyEventResult.handled;
+      case StudyDetailKeyboardCommand.searchNihongoKanji:
+        if (isKanjiDetail) unawaited(openNihongoKanji());
+        return KeyEventResult.handled;
+      case StudyDetailKeyboardCommand.searchNaverHanja:
+        if (isKanjiDetail) unawaited(openNaver());
+        return KeyEventResult.handled;
       case StudyDetailKeyboardCommand.askWord:
         unawaited(openChatGptWord());
         return KeyEventResult.handled;
@@ -5422,7 +5466,7 @@ class _KanjiDetailSheetState extends State<_KanjiDetailSheet> {
                       const SizedBox(width: 40),
                       Expanded(
                         child: Text(
-                          widget.character,
+                          _character,
                           key: const ValueKey('kanji-detail-character'),
                           textAlign: TextAlign.center,
                           style: TextStyle(
@@ -5451,7 +5495,7 @@ class _KanjiDetailSheetState extends State<_KanjiDetailSheet> {
                   )
                 else
                   Text(
-                    widget.character,
+                    _character,
                     key: const ValueKey('kana-word-detail-term'),
                     textAlign: TextAlign.center,
                     style: TextStyle(
@@ -5544,7 +5588,9 @@ class _KanjiDetailSheetState extends State<_KanjiDetailSheet> {
                     key: const ValueKey('open-tonghanja'),
                     onPressed: openTongHanja,
                     icon: const Icon(Icons.travel_explore_outlined, size: 19),
-                    label: const Text('통용한자에서 바로 검색'),
+                    label: Text(kIsWeb
+                        ? 'Q  통용한자에서 바로 검색'
+                        : '통용한자에서 바로 검색'),
                   ),
                 if (isKanjiDetail) const SizedBox(height: 8),
                 if (isKanjiDetail)
@@ -5552,7 +5598,9 @@ class _KanjiDetailSheetState extends State<_KanjiDetailSheet> {
                     key: const ValueKey('open-nihongokanji'),
                     onPressed: openNihongoKanji,
                     icon: const Icon(Icons.menu_book_outlined, size: 19),
-                    label: const Text('일본어 한자 공부방에서 검색'),
+                    label: Text(kIsWeb
+                        ? 'W  일본어 한자 공부방에서 검색'
+                        : '일본어 한자 공부방에서 검색'),
                   ),
                 if (isKanjiDetail) const SizedBox(height: 8),
                 if (isKanjiDetail)
@@ -5560,8 +5608,23 @@ class _KanjiDetailSheetState extends State<_KanjiDetailSheet> {
                     key: const ValueKey('open-naver-hanja'),
                     onPressed: openNaver,
                     icon: const Icon(Icons.search, size: 19),
-                    label: const Text('네이버 한자사전에서 보기'),
+                    label: Text(kIsWeb
+                        ? 'E  네이버 한자사전에서 보기'
+                        : '네이버 한자사전에서 보기'),
                   ),
+                if (kIsWeb && isKanjiDetail) ...[
+                  const SizedBox(height: 8),
+                  Text(
+                    _termKanji.length > 1
+                        ? '상세 단축키: ←/→ 한자 이동 (${_kanjiIndex + 1}/${_termKanji.length}) · ↓ 닫기 · Q/W/E 사전 · 1~4 ChatGPT'
+                        : '상세 단축키: ↓ 닫기 · Q/W/E 사전 · 1~4 ChatGPT',
+                    textAlign: TextAlign.center,
+                    style: const TextStyle(
+                      color: Color(0xFF8E8E93),
+                      fontSize: 11,
+                    ),
+                  ),
+                ],
                 const SizedBox(height: 12),
                 _ChatGptQuestionSection(
                   showKanjiQuestion: isKanjiDetail,
