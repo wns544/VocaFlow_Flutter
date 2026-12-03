@@ -26,6 +26,7 @@ import 'excel_parser.dart';
 import 'diagnostic_export.dart';
 import 'performance_probe.dart';
 import 'firebase_options.dart';
+import 'frame_metrics.dart';
 import 'google_sheets_import.dart';
 import 'in_app_browser.dart';
 import 'kanji_lookup.dart';
@@ -2264,6 +2265,11 @@ class _CardStudyPageState extends State<CardStudyPage>
   int _swipeSlowFrameCount = 0;
   int _swipeBuildMaxUs = 0;
   int _swipeRasterMaxUs = 0;
+  static const _studyFrameSummaryInterval = Duration(seconds: 30);
+  final _studyFrameMetrics = FrameMetricsWindow();
+  Timer? _studyFrameSummaryTimer;
+  final Stopwatch _studyFrameWindowClock = Stopwatch();
+  int? _lastStudyVsyncUs;
 
   Map<String, Object?> _studyQueueTrace() => {
         'frontWordId': queue.firstOrNull?.id,
@@ -2323,6 +2329,19 @@ class _CardStudyPageState extends State<CardStudyPage>
 
   void _recordStudyFrameTimings(List<FrameTiming> frames) {
     if (frames.isEmpty) return;
+    for (final frame in frames) {
+      final vsyncUs = frame.timestampInMicroseconds(FramePhase.vsyncStart);
+      final previousVsyncUs = _lastStudyVsyncUs;
+      if (previousVsyncUs != null && vsyncUs > previousVsyncUs) {
+        _studyFrameMetrics.addVsyncGap(vsyncUs - previousVsyncUs);
+      }
+      _lastStudyVsyncUs = vsyncUs;
+      _studyFrameMetrics.addFrame(
+        buildUs: frame.buildDuration.inMicroseconds,
+        rasterUs: frame.rasterDuration.inMicroseconds,
+        spanUs: frame.totalSpan.inMicroseconds,
+      );
+    }
     if (_swipeMeasureUntil case final swipeUntil?) {
       if (!DateTime.now().isAfter(swipeUntil)) {
         _swipeFrameCount += frames.length;
@@ -2663,6 +2682,7 @@ class _CardStudyPageState extends State<CardStudyPage>
     widget.store.learningStateRevision.addListener(_onLearningStateMerged);
     widget.store.cardContentRevision.addListener(_onCardContentChanged);
     SchedulerBinding.instance.addTimingsCallback(_recordStudyFrameTimings);
+    _startStudyFrameSummaryTimer();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       // A resumed route already has a stored snapshot. Re-saving it here used
       // to race a just-finished cloud merge and could put an older queue back.
@@ -2689,8 +2709,42 @@ class _CardStudyPageState extends State<CardStudyPage>
     scheduleResumeSnapshotCapture('study');
   }
 
+  void _startStudyFrameSummaryTimer() {
+    _studyFrameWindowClock
+      ..reset()
+      ..start();
+    _studyFrameSummaryTimer?.cancel();
+    _studyFrameSummaryTimer = Timer.periodic(
+      _studyFrameSummaryInterval,
+      (_) => _emitStudyFrameSummary('interval'),
+    );
+  }
+
+  void _stopStudyFrameSummaryTimer(String reason) {
+    _emitStudyFrameSummary(reason);
+    _studyFrameSummaryTimer?.cancel();
+    _studyFrameSummaryTimer = null;
+    _lastStudyVsyncUs = null;
+  }
+
+  void _emitStudyFrameSummary(String reason) {
+    if (!mounted) return;
+    NavigationTrace.record('study_frame_window', {
+      'platform': kIsWeb ? 'web' : defaultTargetPlatform.name,
+      'windowMs': _studyFrameWindowClock.elapsedMilliseconds,
+      'reason': reason,
+      ..._studyFrameMetrics.summary(),
+    });
+    _studyFrameMetrics.reset();
+    _studyFrameWindowClock
+      ..reset()
+      ..start();
+  }
+
   @override
   void dispose() {
+    _emitStudyFrameSummary('route_disposed');
+    _studyFrameSummaryTimer?.cancel();
     _flipMeasureTimer?.cancel();
     _swipeMeasureTimer?.cancel();
     widget.store.learningStateRevision.removeListener(_onLearningStateMerged);
@@ -2707,8 +2761,10 @@ class _CardStudyPageState extends State<CardStudyPage>
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
       _studyBackgrounded = false;
+      _startStudyFrameSummaryTimer();
     } else if (state != AppLifecycleState.inactive && !_studyBackgrounded) {
       _studyBackgrounded = true;
+      _stopStudyFrameSummaryTimer('background');
       unawaited(_flushStudyPersistence(requestBackup: true).catchError(
         (Object error) {
           NavigationTrace.record('study_background_save_failed', {
