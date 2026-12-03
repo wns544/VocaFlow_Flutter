@@ -472,6 +472,9 @@ class VocaStore {
   Future<void> _localWrites = Future<void>.value();
   final Object _mutationZone = Object();
   int _performancePendingMutations = 0;
+  final Map<String, int> _startupLoadPhaseMs = {};
+  Map<String, int> get startupLoadPhaseMs =>
+      Map<String, int>.of(_startupLoadPhaseMs);
   Map<String, Object?> get performanceState {
     final current = activeStudy;
     return {
@@ -585,41 +588,84 @@ class VocaStore {
   final ValueNotifier<int> learningStateRevision = ValueNotifier<int>(0);
 
   static Future<VocaStore> load() async {
+    final preferenceWatch = Stopwatch()..start();
     final store = VocaStore._(await SharedPreferences.getInstance());
-    store.books = await store._loadBooks();
-    await store._restorePendingWordStates();
-    store.cloudChanges = await CloudChangeTracker.load();
-    store.cardChanges = await CardChangeTracker.load();
+    store._startupLoadPhaseMs['preferences'] =
+        preferenceWatch.elapsedMilliseconds;
+    store.books =
+        await store._measureStartupLoadPhase('books', store._loadBooks);
+    await store._measureStartupLoadPhase(
+        'pendingWordJournal', store._restorePendingWordStates);
+    store.cloudChanges = await store._measureStartupLoadPhase(
+        'cloudChangeTracker', CloudChangeTracker.load);
+    store.cardChanges = await store._measureStartupLoadPhase(
+        'cardChangeTracker', CardChangeTracker.load);
     final savedOwner = store._prefs.getString(_lastActiveAccountKey);
     if (savedOwner != null) {
-      await store.cloudChanges.activateAccount(savedOwner);
-      await store.cardChanges.activateAccount(savedOwner);
+      await store._measureStartupLoadPhase(
+        'activateCloudAccount',
+        () => store.cloudChanges.activateAccount(savedOwner),
+      );
+      await store._measureStartupLoadPhase(
+        'activateCardAccount',
+        () => store.cardChanges.activateAccount(savedOwner),
+      );
     }
     // The coordinator already owns the cloud-change callback. Card edits use
     // the same scheduler but a completely separate durable outbox.
     store.cardChanges.onChanged = () => store.cloudChanges.onChanged?.call();
-    await store._migrateOpenDictionaryInAppSetting();
-    await store._migrateMainTab();
+    await store._measureStartupLoadPhase(
+      'dictionarySettingMigration',
+      store._migrateOpenDictionaryInAppSetting,
+    );
+    await store._measureStartupLoadPhase(
+        'mainTabMigration', store._migrateMainTab);
     store.wordSearch = LocalWordSearchIndex(() => store.books);
-    for (final book in store.books) {
-      for (final word in book.words) {
-        store._overlayPendingCardFields(word, book.id);
+    await store._measureStartupLoadPhase('overlayPendingCardFields', () async {
+      for (final book in store.books) {
+        for (final word in book.words) {
+          store._overlayPendingCardFields(word, book.id);
+        }
       }
+    });
+    await store._measureStartupLoadPhase(
+      'overlayPendingStructure',
+      () async => store._overlayPendingStructureOperations(),
+    );
+    if (store.cardChanges.isDirty) {
+      await store._measureStartupLoadPhase(
+          'saveCardOverlay', store._saveBooks);
     }
-    store._overlayPendingStructureOperations();
-    if (store.cardChanges.isDirty) await store._saveBooks();
-    await store._migrateRangeCourses();
-    await store._repairSwappedJapaneseFields();
-    await store._repairPlaceholderReadingMeaningFields();
-    await store._applyVerifiedTextCorrections();
-    await store._recoverLocalDecision();
-    await store._loadSyncReplica();
+    await store._measureStartupLoadPhase(
+        'rangeCourseMigration', store._migrateRangeCourses);
+    await store._measureStartupLoadPhase(
+        'repairJapaneseFields', store._repairSwappedJapaneseFields);
+    await store._measureStartupLoadPhase(
+      'repairPlaceholderFields',
+      store._repairPlaceholderReadingMeaningFields,
+    );
+    await store._measureStartupLoadPhase(
+        'verifiedTextCorrections', store._applyVerifiedTextCorrections);
+    await store._measureStartupLoadPhase(
+        'recoverLocalDecision', store._recoverLocalDecision);
+    await store._measureStartupLoadPhase(
+        'loadSyncReplica', store._loadSyncReplica);
     // A learning-state change must be cheap: card decisions and card flips
     // happen on the UI path.  The replica captures the current local state
     // immediately before an upload in syncV2Snapshot instead.  Capturing it
     // here serialized every word in every book on each interaction.
     SyncAuxiliary.onChanged = store.cloudChanges.markLearningState;
     return store;
+  }
+
+  Future<T> _measureStartupLoadPhase<T>(
+      String name, Future<T> Function() operation) async {
+    final watch = Stopwatch()..start();
+    try {
+      return await operation();
+    } finally {
+      _startupLoadPhaseMs[name] = watch.elapsedMilliseconds;
+    }
   }
 
   String get _pendingWordStatesKey =>
@@ -3641,8 +3687,11 @@ class VocaStore {
   Future<List<WordBook>> _loadBooks() async {
     _bookSegmentIds = null;
     _bookSegments = null;
+    final readWatch = Stopwatch()..start();
     final saved = await readLargeLocalValue(_prefs, _booksKey);
-    return _decodeBooks(saved);
+    _startupLoadPhaseMs['bookStorageRead'] = readWatch.elapsedMilliseconds;
+    return _measureStartupLoadPhase(
+        'bookDecode', () async => _decodeBooks(saved));
   }
 
   List<WordBook> _decodeBooks(String? saved) {

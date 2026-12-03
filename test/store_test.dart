@@ -6,6 +6,24 @@ import 'package:vocaflow/models.dart';
 import 'package:vocaflow/store.dart';
 
 void main() {
+  test('startup load reports local phase timings separately', () async {
+    SharedPreferences.setMockInitialValues({});
+    final store = await VocaStore.load();
+    final phases = store.startupLoadPhaseMs;
+    expect(
+      phases.keys,
+      containsAll([
+        'preferences',
+        'books',
+        'bookStorageRead',
+        'bookDecode',
+        'pendingWordJournal',
+        'loadSyncReplica',
+      ]),
+    );
+    expect(phases.values.every((elapsedMs) => elapsedMs >= 0), isTrue);
+  });
+
   test('large book writes keep consecutive decisions durable', () async {
     SharedPreferences.setMockInitialValues({});
     final store = await VocaStore.load();

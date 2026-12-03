@@ -475,6 +475,9 @@ class _VocaFlowAppState extends State<VocaFlowApp> {
     }
     final value = await localState;
     _startupPhasesMs['localStateReady'] = _startupClock.elapsedMilliseconds;
+    for (final entry in value.startupLoadPhaseMs.entries) {
+      _startupPhasesMs['store.${entry.key}'] = entry.value;
+    }
     if (PerformanceProbe.supported) {
       PerformanceProbe.instance.stateProvider = () => value.performanceState;
     }
