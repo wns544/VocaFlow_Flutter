@@ -69,6 +69,26 @@ void main() {
     expect(unchanged['projectionChanged'], isFalse);
     expect(unchanged['snapshot'], local.toJson());
 
+    final newerStamp = duplicate.toJson();
+    newerStamp['clock'] = 10;
+    newerStamp['records'] = {
+      'word/book/1': {
+        'clock': 10,
+        'device': 'web',
+        'value': {'state': 'fresh'},
+      },
+    };
+    final sameValueNewerStamp = SyncReplica.mergeEnvelopesWithStatus({
+      'local': local.toJson(),
+      'remote': [newerStamp],
+    });
+    expect(sameValueNewerStamp['projectionChanged'], isFalse);
+    expect(
+      (sameValueNewerStamp['snapshot'] as Map)['records']['word/book/1']
+          ['clock'],
+      10,
+    );
+
     final changed = SyncReplica('web')..seed(initial);
     changed.capture({
       'word/book/1': {'state': 'memorized'}

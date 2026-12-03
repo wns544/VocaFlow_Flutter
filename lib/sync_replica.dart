@@ -390,9 +390,12 @@ class SyncReplica {
     });
     final selected = frontier.last;
     final previous = records[key];
-    if (previous != null && _sameJsonValue(previous, selected)) return false;
-    records[key] = selected;
-    return true;
+    final projectionChanged = previous == null ||
+        !_sameJsonValue(previous['value'], selected['value']);
+    if (previous == null || !_sameJsonValue(previous, selected)) {
+      records[key] = selected;
+    }
+    return projectionChanged;
   }
 
   void merge(Map<String, dynamic> envelope) =>
@@ -453,8 +456,10 @@ class SyncReplica {
     }
     final order = local == null ? 1 : compare(incoming, local);
     if (local == null || order > 0) {
+      final projectionChanged =
+          local == null || !_sameJsonValue(local['value'], incoming['value']);
       records[key] = incoming;
-      return true;
+      return projectionChanged;
     }
     return false;
   }
