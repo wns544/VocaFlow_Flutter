@@ -17,6 +17,13 @@
   version-specific recovery directory. Do not install until the current S23U
   local session is read and compared with the latest server checkpoint.
 - No production heat fix has been deployed from this measurement work.
+- Startup now decodes the large local book snapshot away from Flutter's UI
+  isolate (native `compute`) or browser main thread (dedicated worker). If the
+  worker/isolate falls back or rejects the stored snapshot, the startup summary
+  includes a bounded warning type and platform; it never includes card text.
+- The Web release build and Android profile APK compile with this change. The
+  profile APK has not been installed, and no active-study before/after frame or
+  temperature comparison has been captured yet.
 
 The 2026-10-25 capture below is historical evidence, not the current device
 baseline.

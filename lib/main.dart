@@ -426,6 +426,7 @@ class _VocaFlowAppState extends State<VocaFlowApp> {
       'platform': kIsWeb ? 'web' : defaultTargetPlatform.name,
       'totalToInteractiveMs': _startupClock.elapsedMilliseconds,
       'phasesMs': Map<String, int>.of(_startupPhasesMs),
+      'loadWarnings': store?.startupLoadWarnings ?? const [],
       'spinnerFrames': _startupFrameSpanUs.length,
       'framesOver8ms': _startupFrameSpanUs
           .where((value) => value > frameBudget120HzUs)

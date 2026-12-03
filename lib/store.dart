@@ -8,6 +8,7 @@ import 'cloud_change_tracker.dart';
 import 'card_sync.dart';
 import 'pronunciation/pitch_accent.dart';
 import 'kanji_lookup.dart';
+import 'learning_payload_decoder.dart';
 import 'large_local_store.dart';
 import 'performance_probe.dart';
 import 'local_word_search.dart';
@@ -25,6 +26,10 @@ String _encodeBookSnapshot(List<WordBook> books) =>
 List<String> _encodeBookSegments(List<WordBook> books) =>
     books.map((book) => jsonEncode(book.toJson())).toList();
 String _encodeSingleBook(WordBook book) => jsonEncode(book.toJson());
+
+List<WordBook> _decodeBookList(String saved) => (jsonDecode(saved) as List)
+    .map((item) => WordBook.fromJson(Map<String, dynamic>.from(item as Map)))
+    .toList();
 
 Future<List<String>> _encodeBookSegmentsYielding(List<WordBook> books) async {
   final segments = <String>[];
@@ -473,8 +478,11 @@ class VocaStore {
   final Object _mutationZone = Object();
   int _performancePendingMutations = 0;
   final Map<String, int> _startupLoadPhaseMs = {};
+  final List<Map<String, Object?>> _startupLoadWarnings = [];
   Map<String, int> get startupLoadPhaseMs =>
       Map<String, int>.of(_startupLoadPhaseMs);
+  List<Map<String, Object?>> get startupLoadWarnings =>
+      List<Map<String, Object?>>.unmodifiable(_startupLoadWarnings);
   Map<String, Object?> get performanceState {
     final current = activeStudy;
     return {
@@ -635,8 +643,7 @@ class VocaStore {
       () async => store._overlayPendingStructureOperations(),
     );
     if (store.cardChanges.isDirty) {
-      await store._measureStartupLoadPhase(
-          'saveCardOverlay', store._saveBooks);
+      await store._measureStartupLoadPhase('saveCardOverlay', store._saveBooks);
     }
     await store._measureStartupLoadPhase(
         'rangeCourseMigration', store._migrateRangeCourses);
@@ -3692,24 +3699,50 @@ class VocaStore {
     final readWatch = Stopwatch()..start();
     final saved = await readLargeLocalValue(_prefs, _booksKey);
     _startupLoadPhaseMs['bookStorageRead'] = readWatch.elapsedMilliseconds;
-    return _measureStartupLoadPhase(
-        'bookDecode', () async => _decodeBooks(saved));
+    return _measureStartupLoadPhase('bookDecode', () => _decodeBooks(saved));
   }
 
-  List<WordBook> _decodeBooks(String? saved) {
+  Future<List<WordBook>> _decodeBooks(String? saved) async {
     _loadedBooksFromDurableStore = false;
     if (saved == null) return [_defaultBook()];
     try {
-      final decoded = jsonDecode(saved) as List<dynamic>;
-      final loaded = decoded
-          .map((item) => WordBook.fromJson(item as Map<String, dynamic>))
-          .toList();
+      final loaded = kIsWeb
+          ? await _decodeBookListFromWebWorker(saved)
+          : await compute(_decodeBookList, saved);
       if (loaded.isEmpty) return [_defaultBook()];
       _loadedBooksFromDurableStore = true;
       return loaded;
-    } catch (_) {
-      return [_defaultBook()];
+    } catch (error) {
+      // A worker can be unavailable under a restrictive browser policy, and
+      // isolate creation can fail on a constrained device. Preserve the old
+      // decoder as a compatibility fallback; the load phase records its cost.
+      debugPrint('VocaPerf bookDecodeWorkerFallback '
+          'platform=${kIsWeb ? 'web' : 'native'} error=${error.runtimeType}');
+      _startupLoadWarnings.add({
+        'kind': 'book_decode_worker_fallback',
+        'platform': kIsWeb ? 'web' : defaultTargetPlatform.name,
+        'errorType': error.runtimeType.toString(),
+      });
+      try {
+        final loaded = _decodeBookList(saved);
+        if (loaded.isEmpty) return [_defaultBook()];
+        _loadedBooksFromDurableStore = true;
+        return loaded;
+      } catch (fallbackError) {
+        _startupLoadWarnings.add({
+          'kind': 'book_decode_rejected',
+          'errorType': fallbackError.runtimeType.toString(),
+        });
+        return [_defaultBook()];
+      }
     }
+  }
+
+  Future<List<WordBook>> _decodeBookListFromWebWorker(String saved) async {
+    // The worker returns one small book slice at a time, and the decoder
+    // materializes each book as that message arrives instead of retaining a
+    // second full-library JSON tree on the main event loop.
+    return decodeBookListInWorker(saved);
   }
 
   String _encodeBooks() =>
