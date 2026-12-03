@@ -5136,6 +5136,9 @@ class _KanjiDetailSheetState extends State<_KanjiDetailSheet> {
   late Future<JapaneseKanjiEntry?> japanese;
   bool get isKanjiDetail =>
       _character.runes.length == 1 && isHanCharacter(_character);
+  bool get _canMoveToPreviousKanji => _kanjiIndex > 0;
+  bool get _canMoveToNextKanji =>
+      _kanjiIndex >= 0 && _kanjiIndex < _termKanji.length - 1;
 
   @override
   void initState() {
@@ -5465,16 +5468,57 @@ class _KanjiDetailSheetState extends State<_KanjiDetailSheet> {
                     children: [
                       const SizedBox(width: 40),
                       Expanded(
-                        child: Text(
-                          _character,
-                          key: const ValueKey('kanji-detail-character'),
-                          textAlign: TextAlign.center,
-                          style: TextStyle(
-                            color: ink,
-                            fontSize: 58,
-                            fontFamily: japaneseFontFamily(widget.store),
-                            fontWeight: FontWeight.w700,
-                          ),
+                        child: Row(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            IconButton(
+                              key: const ValueKey('previous-kanji-detail'),
+                              tooltip:
+                                  _canMoveToPreviousKanji ? '이전 한자' : null,
+                              visualDensity: VisualDensity.compact,
+                              padding: EdgeInsets.zero,
+                              constraints: const BoxConstraints.tightFor(
+                                width: 26,
+                                height: 26,
+                              ),
+                              iconSize: 16,
+                              color: const Color(0xFF6E6E73),
+                              disabledColor: const Color(0xFFE4E4E7),
+                              onPressed: _canMoveToPreviousKanji
+                                  ? () => _moveKanji(-1)
+                                  : null,
+                              icon: const Icon(Icons.chevron_left_rounded),
+                            ),
+                            Text(
+                              _character,
+                              key: const ValueKey('kanji-detail-character'),
+                              textAlign: TextAlign.center,
+                              style: TextStyle(
+                                color: ink,
+                                fontSize: 58,
+                                fontFamily: japaneseFontFamily(widget.store),
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                            IconButton(
+                              key: const ValueKey('next-kanji-detail'),
+                              tooltip: _canMoveToNextKanji ? '다음 한자' : null,
+                              visualDensity: VisualDensity.compact,
+                              padding: EdgeInsets.zero,
+                              constraints: const BoxConstraints.tightFor(
+                                width: 26,
+                                height: 26,
+                              ),
+                              iconSize: 16,
+                              color: const Color(0xFF6E6E73),
+                              disabledColor: const Color(0xFFE4E4E7),
+                              onPressed: _canMoveToNextKanji
+                                  ? () => _moveKanji(1)
+                                  : null,
+                              icon: const Icon(Icons.chevron_right_rounded),
+                            ),
+                          ],
                         ),
                       ),
                       SizedBox(
