@@ -600,6 +600,10 @@ class AutoBackupCoordinator with WidgetsBindingObserver {
       }
       _cardReceipts.clear();
       learningStateVerified = false;
+      _failureCount = 0;
+      _failedGeneration = null;
+      _retryBudgetExhausted = false;
+      _firstLearningPendingAt = null;
       _mergedLearningAccountId = null;
       _mergedLearningRevisions = null;
       _mergedLearningGeneration = null;
@@ -1112,8 +1116,16 @@ class AutoBackupCoordinator with WidgetsBindingObserver {
     return succeeded;
   }
 
-  void requestImmediateBackup({bool ignoreMinimumInterval = false}) =>
-      _schedule(Duration.zero, ignoreMinimumInterval: ignoreMinimumInterval);
+  void requestImmediateBackup({bool ignoreMinimumInterval = false}) {
+    if (ignoreMinimumInterval) {
+      // Foreground/network recovery is an explicit probe. Reset the previous
+      // outage budget once here; ordinary card decisions cannot do so.
+      _failureCount = 0;
+      _failedGeneration = null;
+      _retryBudgetExhausted = false;
+    }
+    _schedule(Duration.zero, ignoreMinimumInterval: ignoreMinimumInterval);
+  }
 
   Future<void> flushPendingBackup() async {
     // This local durability step must not depend on Firebase login or the
@@ -1180,11 +1192,7 @@ class AutoBackupCoordinator with WidgetsBindingObserver {
     bool isRetry = false,
   }) {
     if (_disposed) return;
-    if (!isRetry &&
-        _retryBudgetExhausted &&
-        _failedGeneration ==
-            store.cloudChanges.snapshot.learningStateGeneration &&
-        !ignoreMinimumInterval) return;
+    if (!isRetry && _retryBudgetExhausted && !ignoreMinimumInterval) return;
     if ((!isRetry && _syncing) ||
         !accountBookSyncEnabled ||
         ((!enabled || !initialized || !store.cloudChanges.learningStateDirty) &&
@@ -1196,25 +1204,23 @@ class AutoBackupCoordinator with WidgetsBindingObserver {
             !store.cloudChanges.archiveContentDirty)) return;
     final generation = store.cloudChanges.snapshot.learningStateGeneration;
     if (_timer != null &&
-        _scheduledGeneration == generation &&
         _scheduledIsRetry &&
-        !isRetry) {
+        !isRetry &&
+        !ignoreMinimumInterval) {
       // Do not let an unrelated UI rebuild or bookkeeping callback replace the
-      // explicit backoff timer with the normal 15-second idle timer.
+      // explicit backoff timer with the normal idle timer. The timer reads the
+      // latest local snapshot when it fires, so new card decisions do not need
+      // to restart the retry window or increase Firestore request pressure.
       unawaited(store.cloudChanges.recordDiagnostic(
         'sync_schedule_preserved',
         data: {
           'reason': reason,
-          'generation': generation,
+          'scheduledGeneration': _scheduledGeneration,
+          'currentGeneration': generation,
           'scheduledAsRetry': true,
         },
       ));
       return;
-    }
-    if (!isRetry && _failedGeneration != generation) {
-      _failureCount = 0;
-      _failedGeneration = null;
-      _retryBudgetExhausted = false;
     }
     var delay = requestedDelay;
     if (store.cloudChanges.learningStateDirty) {
@@ -1234,6 +1240,7 @@ class AutoBackupCoordinator with WidgetsBindingObserver {
     }
     if (delay.isNegative) delay = Duration.zero;
     if (!isRetry &&
+        _failureCount == 0 &&
         store.cloudChanges.learningStateDirty &&
         _firstLearningPendingAt != null) {
       final remaining = _firstLearningPendingAt!
@@ -2146,11 +2153,10 @@ class AutoBackupCoordinator with WidgetsBindingObserver {
   }) async {
     final current = user;
     final generation = store.cloudChanges.snapshot.learningStateGeneration;
-    if (_failedGeneration != generation) {
-      _failedGeneration = generation;
-      _failureCount = 0;
-      _retryBudgetExhausted = false;
-    }
+    // A new local decision advances the generation, but it does not mean the
+    // cloud recovered. Keep the outage backoff across generations; otherwise
+    // every card resets the budget and can trigger another immediate pull.
+    _failedGeneration = generation;
     if (current != null)
       await store.cloudChanges.recordError(current.uid, error);
     if (store.cloudChanges.learningStateDirty) {
